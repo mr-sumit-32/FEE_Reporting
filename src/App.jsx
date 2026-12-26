@@ -56,33 +56,43 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-stone-900">
       <header className="bg-white/95 backdrop-blur border-b border-stone-200 sticky top-0 z-10">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-stone-900 text-amber-300 flex items-center justify-center text-sm font-serif shadow-sm shrink-0">
-              ✦
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-0 sm:h-16 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-stone-900 text-amber-300 flex items-center justify-center text-sm font-serif shadow-sm shrink-0">
+                ✦
+              </div>
+              <div className="min-w-0">
+                <h1 className="font-bold text-stone-900 text-sm sm:text-base tracking-tight truncate">
+                  Fragrance Experience Portal
+                </h1>
+                <p className="text-[11px] text-stone-500 truncate">
+                  {profile.full_name} · {profile.fee_id} · {profile.city}
+                  {isManager && (
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                      Admin
+                    </span>
+                  )}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h1 className="font-bold text-stone-900 text-sm sm:text-base tracking-tight truncate">
-                Fragrance Experience Portal
-              </h1>
-              <p className="text-[11px] text-stone-500 hidden sm:block truncate">
-                {profile.full_name} · {profile.fee_id} · {profile.city}
-                {isManager && (
-                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
-                    Admin
-                  </span>
-                )}
-              </p>
-            </div>
+
+            <button
+              type="button"
+              onClick={signOut}
+              className="sm:hidden px-3 py-1.5 rounded-xl text-xs font-medium text-stone-600 hover:bg-stone-100 border border-stone-200 shrink-0"
+            >
+              Sign Out
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            <nav className="flex gap-1 bg-stone-100 p-1 rounded-xl">
+          <div className="flex items-center gap-2 min-w-0">
+            <nav className="flex gap-1 bg-stone-100 p-1 rounded-xl overflow-x-auto no-scrollbar w-full sm:w-auto">
               {navItems.map(([id, label]) => (
                 <button
                   key={id}
                   onClick={() => setTab(id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
                     activeTab === id
                       ? 'bg-stone-900 text-amber-200 shadow-sm'
                       : 'text-stone-600 hover:text-stone-900'
@@ -95,7 +105,7 @@ export default function App() {
             <button
               type="button"
               onClick={signOut}
-              className="px-3 py-1.5 rounded-xl text-xs font-medium text-stone-600 hover:bg-stone-100 border border-stone-200"
+              className="hidden sm:inline-flex px-3 py-1.5 rounded-xl text-xs font-medium text-stone-600 hover:bg-stone-100 border border-stone-200 shrink-0"
             >
               Sign Out
             </button>
@@ -103,7 +113,7 @@ export default function App() {
         </div>
       </header>
 
-      <main key={activeTab} className="p-4 sm:p-6 animate-perfume-card">
+      <main key={activeTab} className="p-3 sm:p-6 animate-perfume-card">
         <AnnouncementBoard />
         {!isManager && activeTab === 'report' && <DailyReportForm onSubmitted={() => setTab('dashboard')} />}
         {!isManager && activeTab === 'activities' && <ActivityFormsPanel />}

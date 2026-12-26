@@ -902,7 +902,7 @@ export default function AdminPanel() {
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-1 bg-stone-100 p-1 rounded-xl">
+        <div className="flex gap-1 bg-stone-100 p-1 rounded-xl overflow-x-auto no-scrollbar w-full md:w-auto">
           {[
             ['fees', `Employees (${fees.length})`],
             ['outlets', `Store Onboarding & Linking (${outletsTotal.toLocaleString()})`],
@@ -914,8 +914,8 @@ export default function AdminPanel() {
               key={id}
               type="button"
               onClick={() => setSection(id)}
-              className={`px-3 py-1.5 rounded-md text-xs sm:text-sm font-medium ${
-                section === id ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${
+                section === id ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
               }`}
             >
               {label}

@@ -435,7 +435,7 @@ export default function DailyReportForm({ onSubmitted }) {
         </div>
 
         {!isOffDay && (
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+          <div className="flex sm:grid sm:grid-cols-5 gap-2 overflow-x-auto no-scrollbar pb-1">
             {enabledCards.map((s, idx) => {
               const isCurrent = activeCard === idx;
               const isCompleted = idx < activeCard;
@@ -444,7 +444,7 @@ export default function DailyReportForm({ onSubmitted }) {
                   key={s.id}
                   type="button"
                   onClick={() => { setActiveCard(idx); setStatus({ type: '', message: '' }); }}
-                  className={`p-2 rounded-xl text-left border transition-all ${
+                  className={`min-w-[120px] sm:min-w-0 shrink-0 p-2.5 sm:p-2 rounded-xl text-left border transition-all ${
                     isCurrent
                       ? 'bg-stone-900 text-white border-stone-900 shadow-sm'
                       : isCompleted
@@ -593,7 +593,7 @@ export default function DailyReportForm({ onSubmitted }) {
           )}
 
           {!isOffDay && (
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <label className="text-xs font-semibold text-stone-700">
                 {getFieldMeta(currentCard, 'in_time', 'In Time', true).label}{getFieldMeta(currentCard, 'in_time', 'In Time', true).required ? ' *' : ''}
                 <input
@@ -639,7 +639,7 @@ export default function DailyReportForm({ onSubmitted }) {
 
           {form.training_conducted ? (
             <div className="space-y-5">
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="text-xs font-semibold text-stone-700">
                   Staff Present
                   <input type="number" min="0" inputMode="numeric" value={form.staff_present}
@@ -789,7 +789,7 @@ export default function DailyReportForm({ onSubmitted }) {
             </span>
           </div>
 
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
             {[
               ['units_18ml', '18 ml'],
               ['units_30ml', '30 ml'],
@@ -851,7 +851,7 @@ export default function DailyReportForm({ onSubmitted }) {
             <p className="text-xs text-stone-500">{currentCard.subtitle}</p>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="text-xs font-semibold text-stone-700">
               LMS Done Today
               <input type="number" min="0" inputMode="numeric" value={form.lms_completed_today}
@@ -972,24 +972,24 @@ export default function DailyReportForm({ onSubmitted }) {
       )}
 
       {/* Card Navigation & Submit Footer */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
         {!isOffDay && activeCard > 0 ? (
           <button
             type="button"
             onClick={() => { setActiveCard((c) => c - 1); setStatus({ type: '', message: '' }); }}
-            className="px-5 py-3 rounded-xl border border-stone-300 bg-white text-stone-700 font-semibold text-sm hover:bg-stone-50"
+            className="w-full sm:w-auto px-5 py-3 rounded-xl border border-stone-300 bg-white text-stone-700 font-semibold text-sm hover:bg-stone-50"
           >
             ← Previous Card
           </button>
         ) : (
-          <div />
+          <div className="hidden sm:block" />
         )}
 
         {!isOffDay && activeCard < enabledCards.length - 1 ? (
           <button
             type="button"
             onClick={() => { setActiveCard((c) => c + 1); setStatus({ type: '', message: '' }); }}
-            className="px-6 py-3 rounded-xl bg-stone-900 text-amber-200 font-semibold text-sm hover:bg-stone-800 shadow-sm"
+            className="w-full sm:w-auto px-6 py-3 rounded-xl bg-stone-900 text-amber-200 font-semibold text-sm hover:bg-stone-800 shadow-sm"
           >
             Next Card →
           </button>
@@ -997,7 +997,7 @@ export default function DailyReportForm({ onSubmitted }) {
           <button
             type="submit"
             disabled={submitting}
-            className="px-7 py-3 rounded-xl bg-amber-600 text-white font-semibold text-sm hover:bg-amber-700 disabled:opacity-50 shadow-sm"
+            className="w-full sm:w-auto px-7 py-3 rounded-xl bg-amber-600 text-white font-semibold text-sm hover:bg-amber-700 disabled:opacity-50 shadow-sm"
           >
             {submitting ? 'Submitting...' : 'Submit Daily Report'}
           </button>

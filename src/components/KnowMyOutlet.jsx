@@ -367,7 +367,7 @@ export default function KnowMyOutlet() {
             </div>
 
             {selectedOutlet.latitude && selectedOutlet.longitude ? (
-              <div className="rounded-lg overflow-hidden border border-slate-200 bg-slate-100 h-64">
+              <div className="rounded-lg overflow-hidden border border-slate-200 bg-slate-100 h-52 sm:h-64">
                 <iframe
                   title={`Map for ${selectedOutlet.store_name}`}
                   src={`https://maps.google.com/maps?q=${selectedOutlet.latitude},${selectedOutlet.longitude}&z=15&output=embed`}
@@ -402,7 +402,7 @@ export default function KnowMyOutlet() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
               <h3 className="text-sm font-semibold text-slate-800">Pack Mix Sold (Units)</h3>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {Object.entries(stats.packMix).map(([label, qty]) => (
                   <div key={label} className="bg-slate-50 rounded-lg p-2.5 text-center border border-slate-100">
                     <div className="text-[11px] text-slate-500">{label}</div>

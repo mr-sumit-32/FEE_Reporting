@@ -167,30 +167,30 @@ export default function Dashboard() {
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <label className="flex items-center gap-1.5 text-stone-600 font-medium">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 text-xs w-full sm:w-auto">
+          <label className="flex flex-col sm:flex-row sm:items-center gap-1 text-stone-600 font-medium">
             From
             <input
               type="date"
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
-              className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs bg-white"
+              className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs bg-white w-full sm:w-auto"
             />
           </label>
-          <label className="flex items-center gap-1.5 text-stone-600 font-medium">
+          <label className="flex flex-col sm:flex-row sm:items-center gap-1 text-stone-600 font-medium">
             To
             <input
               type="date"
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
-              className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs bg-white"
+              className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs bg-white w-full sm:w-auto"
             />
           </label>
           {(fromDate || toDate) && (
             <button
               type="button"
               onClick={() => applyPreset('all')}
-              className="text-amber-700 font-semibold hover:underline ml-1"
+              className="text-amber-700 font-semibold hover:underline col-span-2 text-left sm:ml-1"
             >
               Clear
             </button>
