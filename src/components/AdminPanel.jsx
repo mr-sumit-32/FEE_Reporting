@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { parseOutletMasterCsv } from '../lib/outletCsvImport';
 import { parseEmployeeMasterCsv } from '../lib/employeeCsvImport';
+import { DEFAULT_REPORT_CARDS, fetchDailyReportConfig } from '../lib/dailyReportConfig';
 import PerfumeLoader from './PerfumeLoader';
 
 const ZONES = ['North', 'South', 'East', 'West', 'Central'];
@@ -14,6 +15,10 @@ export default function AdminPanel() {
   const [outlets, setOutlets] = useState([]);
   const [activityForms, setActivityForms] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
+  const [reportCards, setReportCards] = useState(DEFAULT_REPORT_CARDS);
+  const [newCardDraft, setNewCardDraft] = useState({ title: '', subtitle: '' });
+  const [cardFieldDrafts, setCardFieldDrafts] = useState({});
+  const [savingReportConfig, setSavingReportConfig] = useState(false);
   const [viewingResponsesForm, setViewingResponsesForm] = useState(null);
   const [formResponses, setFormResponses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -90,16 +95,18 @@ export default function AdminPanel() {
 
   const loadAll = useCallback(async () => {
     setLoading(true);
-    const [feeRes, actRes, annRes] = await Promise.all([
+    const [feeRes, actRes, annRes, cfgCards] = await Promise.all([
       supabase.from('fees').select('*').order('fee_id'),
       supabase.from('activity_forms').select('*').order('created_at', { ascending: false }),
-      supabase.from('announcements').select('*').order('created_at', { ascending: false })
+      supabase.from('announcements').select('*').order('created_at', { ascending: false }),
+      fetchDailyReportConfig(supabase)
     ]);
     if (feeRes.error) showNotice('error', feeRes.error.message);
     else setFees(feeRes.data || []);
 
     if (!actRes.error) setActivityForms(actRes.data || []);
     if (!annRes.error) setAnnouncements(annRes.data || []);
+    setReportCards(cfgCards);
 
     await loadOutletsPage(0, '', '', '');
     setLoading(false);
@@ -206,6 +213,101 @@ export default function AdminPanel() {
     if (error) return showNotice('error', error.message);
     showNotice('success', 'Announcement deleted');
     loadAll();
+  };
+
+  // --- Daily Report Builder Actions ---
+  const handleAddReportCard = (e) => {
+    e.preventDefault();
+    const title = newCardDraft.title.trim();
+    if (!title) return;
+    const id = `custom_${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now().toString().slice(-4)}`;
+    setReportCards((prev) => [
+      ...prev,
+      { id, title, subtitle: newCardDraft.subtitle.trim(), enabled: true, is_core: false, fields: [] }
+    ]);
+    setNewCardDraft({ title: '', subtitle: '' });
+  };
+
+  const updateReportCard = (cardId, patch) => {
+    setReportCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, ...patch } : c)));
+  };
+
+  const moveReportCard = (index, dir) => {
+    setReportCards((prev) => {
+      const target = index + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[index], copy[target]] = [copy[target], copy[index]];
+      return copy;
+    });
+  };
+
+  const updateCardField = (cardId, fieldKey, patch) => {
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId
+          ? { ...c, fields: c.fields.map((f) => (f.key === fieldKey ? { ...f, ...patch } : f)) }
+          : c
+      )
+    );
+  };
+
+  const removeCardField = (cardId, fieldKey) => {
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId ? { ...c, fields: c.fields.filter((f) => f.key !== fieldKey) } : c
+      )
+    );
+  };
+
+  const handleAddFieldToCard = (cardId) => {
+    const draft = cardFieldDrafts[cardId] || { label: '', type: 'text', required: false, optionsText: '' };
+    const label = draft.label.trim();
+    if (!label) return;
+    const key = `custom_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}_${Date.now().toString().slice(-3)}`;
+    const options = draft.type === 'select'
+      ? draft.optionsText.split(',').map((s) => s.trim()).filter(Boolean)
+      : [];
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId
+          ? { ...c, fields: [...c.fields, { key, label, type: draft.type, required: Boolean(draft.required), enabled: true, is_core: false, options }] }
+          : c
+      )
+    );
+    setCardFieldDrafts((prev) => ({ ...prev, [cardId]: { label: '', type: 'text', required: false, optionsText: '' } }));
+  };
+
+  const handleSaveReportConfig = async () => {
+    setSavingReportConfig(true);
+    const { error } = await supabase
+      .from('daily_report_config')
+      .upsert({
+        id: 'default',
+        cards: reportCards,
+        updated_by: profile?.fee_id || null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    setSavingReportConfig(false);
+    if (error) return showNotice('error', error.message);
+    showNotice('success', 'Daily Report layout saved! Employees will see these updated cards and required fields.');
+  };
+
+  const handleResetReportConfig = async () => {
+    if (!window.confirm('Reset Daily Report cards & fields back to default?')) return;
+    setReportCards(DEFAULT_REPORT_CARDS);
+    setSavingReportConfig(true);
+    const { error } = await supabase
+      .from('daily_report_config')
+      .upsert({
+        id: 'default',
+        cards: DEFAULT_REPORT_CARDS,
+        updated_by: profile?.fee_id || null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    setSavingReportConfig(false);
+    if (error) return showNotice('error', error.message);
+    showNotice('success', 'Daily Report layout reset to default.');
   };
 
   return () => clearTimeout(t);
@@ -318,6 +420,101 @@ export default function AdminPanel() {
     if (error) return showNotice('error', error.message);
     showNotice('success', 'Announcement deleted');
     loadAll();
+  };
+
+  // --- Daily Report Builder Actions ---
+  const handleAddReportCard = (e) => {
+    e.preventDefault();
+    const title = newCardDraft.title.trim();
+    if (!title) return;
+    const id = `custom_${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now().toString().slice(-4)}`;
+    setReportCards((prev) => [
+      ...prev,
+      { id, title, subtitle: newCardDraft.subtitle.trim(), enabled: true, is_core: false, fields: [] }
+    ]);
+    setNewCardDraft({ title: '', subtitle: '' });
+  };
+
+  const updateReportCard = (cardId, patch) => {
+    setReportCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, ...patch } : c)));
+  };
+
+  const moveReportCard = (index, dir) => {
+    setReportCards((prev) => {
+      const target = index + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[index], copy[target]] = [copy[target], copy[index]];
+      return copy;
+    });
+  };
+
+  const updateCardField = (cardId, fieldKey, patch) => {
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId
+          ? { ...c, fields: c.fields.map((f) => (f.key === fieldKey ? { ...f, ...patch } : f)) }
+          : c
+      )
+    );
+  };
+
+  const removeCardField = (cardId, fieldKey) => {
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId ? { ...c, fields: c.fields.filter((f) => f.key !== fieldKey) } : c
+      )
+    );
+  };
+
+  const handleAddFieldToCard = (cardId) => {
+    const draft = cardFieldDrafts[cardId] || { label: '', type: 'text', required: false, optionsText: '' };
+    const label = draft.label.trim();
+    if (!label) return;
+    const key = `custom_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}_${Date.now().toString().slice(-3)}`;
+    const options = draft.type === 'select'
+      ? draft.optionsText.split(',').map((s) => s.trim()).filter(Boolean)
+      : [];
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId
+          ? { ...c, fields: [...c.fields, { key, label, type: draft.type, required: Boolean(draft.required), enabled: true, is_core: false, options }] }
+          : c
+      )
+    );
+    setCardFieldDrafts((prev) => ({ ...prev, [cardId]: { label: '', type: 'text', required: false, optionsText: '' } }));
+  };
+
+  const handleSaveReportConfig = async () => {
+    setSavingReportConfig(true);
+    const { error } = await supabase
+      .from('daily_report_config')
+      .upsert({
+        id: 'default',
+        cards: reportCards,
+        updated_by: profile?.fee_id || null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    setSavingReportConfig(false);
+    if (error) return showNotice('error', error.message);
+    showNotice('success', 'Daily Report layout saved! Employees will see these updated cards and required fields.');
+  };
+
+  const handleResetReportConfig = async () => {
+    if (!window.confirm('Reset Daily Report cards & fields back to default?')) return;
+    setReportCards(DEFAULT_REPORT_CARDS);
+    setSavingReportConfig(true);
+    const { error } = await supabase
+      .from('daily_report_config')
+      .upsert({
+        id: 'default',
+        cards: DEFAULT_REPORT_CARDS,
+        updated_by: profile?.fee_id || null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    setSavingReportConfig(false);
+    if (error) return showNotice('error', error.message);
+    showNotice('success', 'Daily Report layout reset to default.');
   };
 
   return (
@@ -600,6 +797,101 @@ export default function AdminPanel() {
     loadAll();
   };
 
+  // --- Daily Report Builder Actions ---
+  const handleAddReportCard = (e) => {
+    e.preventDefault();
+    const title = newCardDraft.title.trim();
+    if (!title) return;
+    const id = `custom_${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now().toString().slice(-4)}`;
+    setReportCards((prev) => [
+      ...prev,
+      { id, title, subtitle: newCardDraft.subtitle.trim(), enabled: true, is_core: false, fields: [] }
+    ]);
+    setNewCardDraft({ title: '', subtitle: '' });
+  };
+
+  const updateReportCard = (cardId, patch) => {
+    setReportCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, ...patch } : c)));
+  };
+
+  const moveReportCard = (index, dir) => {
+    setReportCards((prev) => {
+      const target = index + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[index], copy[target]] = [copy[target], copy[index]];
+      return copy;
+    });
+  };
+
+  const updateCardField = (cardId, fieldKey, patch) => {
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId
+          ? { ...c, fields: c.fields.map((f) => (f.key === fieldKey ? { ...f, ...patch } : f)) }
+          : c
+      )
+    );
+  };
+
+  const removeCardField = (cardId, fieldKey) => {
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId ? { ...c, fields: c.fields.filter((f) => f.key !== fieldKey) } : c
+      )
+    );
+  };
+
+  const handleAddFieldToCard = (cardId) => {
+    const draft = cardFieldDrafts[cardId] || { label: '', type: 'text', required: false, optionsText: '' };
+    const label = draft.label.trim();
+    if (!label) return;
+    const key = `custom_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}_${Date.now().toString().slice(-3)}`;
+    const options = draft.type === 'select'
+      ? draft.optionsText.split(',').map((s) => s.trim()).filter(Boolean)
+      : [];
+    setReportCards((prev) =>
+      prev.map((c) =>
+        c.id === cardId
+          ? { ...c, fields: [...c.fields, { key, label, type: draft.type, required: Boolean(draft.required), enabled: true, is_core: false, options }] }
+          : c
+      )
+    );
+    setCardFieldDrafts((prev) => ({ ...prev, [cardId]: { label: '', type: 'text', required: false, optionsText: '' } }));
+  };
+
+  const handleSaveReportConfig = async () => {
+    setSavingReportConfig(true);
+    const { error } = await supabase
+      .from('daily_report_config')
+      .upsert({
+        id: 'default',
+        cards: reportCards,
+        updated_by: profile?.fee_id || null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    setSavingReportConfig(false);
+    if (error) return showNotice('error', error.message);
+    showNotice('success', 'Daily Report layout saved! Employees will see these updated cards and required fields.');
+  };
+
+  const handleResetReportConfig = async () => {
+    if (!window.confirm('Reset Daily Report cards & fields back to default?')) return;
+    setReportCards(DEFAULT_REPORT_CARDS);
+    setSavingReportConfig(true);
+    const { error } = await supabase
+      .from('daily_report_config')
+      .upsert({
+        id: 'default',
+        cards: DEFAULT_REPORT_CARDS,
+        updated_by: profile?.fee_id || null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    setSavingReportConfig(false);
+    if (error) return showNotice('error', error.message);
+    showNotice('success', 'Daily Report layout reset to default.');
+  };
+
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
@@ -615,7 +907,8 @@ export default function AdminPanel() {
             ['fees', `Employees (${fees.length})`],
             ['outlets', `Store Onboarding & Linking (${outletsTotal.toLocaleString()})`],
             ['activities', `Activity Forms (${activityForms.length})`],
-            ['announcements', `Announcements (${announcements.length})`]
+            ['announcements', `Announcements (${announcements.length})`],
+            ['report_builder', `Daily Report Builder (${reportCards.length})`]
           ].map(([id, label]) => (
             <button
               key={id}
@@ -1133,6 +1426,184 @@ export default function AdminPanel() {
                     </tbody>
                   </table>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* DAILY REPORT BUILDER SECTION */}
+          {section === 'report_builder' && (
+            <div className="space-y-6">
+              <div className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900">Daily Report Card & Field Editor</h3>
+                  <p className="text-xs text-stone-500">
+                    Add new cards, edit field labels, toggle required flags, or add custom fields to any card
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleResetReportConfig}
+                    disabled={savingReportConfig}
+                    className="px-3 py-2 rounded-xl border border-stone-300 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    Reset Default
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveReportConfig}
+                    disabled={savingReportConfig}
+                    className="px-5 py-2 rounded-xl bg-stone-900 text-amber-200 text-xs font-semibold hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    {savingReportConfig ? 'Saving...' : 'Save Report Layout'}
+                  </button>
+                </div>
+              </div>
+
+              <form onSubmit={handleAddReportCard} className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm space-y-3">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-700">Add New Card</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                  <input required placeholder="Card Title * (e.g. Counter Merchandising)" value={newCardDraft.title}
+                    onChange={(e) => setNewCardDraft({ ...newCardDraft, title: e.target.value })}
+                    className="sm:col-span-2 rounded-xl border border-stone-300 px-3 py-2 text-sm" />
+                  <input placeholder="Card Subtitle (optional)" value={newCardDraft.subtitle}
+                    onChange={(e) => setNewCardDraft({ ...newCardDraft, subtitle: e.target.value })}
+                    className="sm:col-span-2 rounded-xl border border-stone-300 px-3 py-2 text-sm" />
+                  <button type="submit" className="px-4 py-2 rounded-xl bg-amber-600 text-white text-sm font-semibold hover:bg-amber-700">
+                    + Add Card
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-4">
+                {reportCards.map((card, cardIdx) => {
+                  const fDraft = cardFieldDrafts[card.id] || { label: '', type: 'text', required: false, optionsText: '' };
+                  return (
+                    <div key={card.id} className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-3">
+                        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                          <span className="text-xs font-bold px-2 py-0.5 rounded bg-stone-900 text-amber-200">
+                            0{cardIdx + 1}
+                          </span>
+                          <input
+                            value={card.title}
+                            onChange={(e) => updateReportCard(card.id, { title: e.target.value })}
+                            className="font-bold text-sm text-stone-900 border border-stone-200 rounded-lg px-2.5 py-1"
+                          />
+                          <input
+                            value={card.subtitle || ''}
+                            placeholder="Subtitle"
+                            onChange={(e) => updateReportCard(card.id, { subtitle: e.target.value })}
+                            className="text-xs text-stone-600 border border-stone-200 rounded-lg px-2.5 py-1 flex-1 min-w-[160px]"
+                          />
+                        </div>
+                        <div className="flex items-center gap-2 text-xs">
+                          <button type="button" onClick={() => moveReportCard(cardIdx, -1)} disabled={cardIdx === 0}
+                            className="px-2 py-1 rounded border border-stone-200 disabled:opacity-30">↑</button>
+                          <button type="button" onClick={() => moveReportCard(cardIdx, 1)} disabled={cardIdx === reportCards.length - 1}
+                            className="px-2 py-1 rounded border border-stone-200 disabled:opacity-30">↓</button>
+                          {card.id !== 'shift_location' && (
+                            <label className="flex items-center gap-1 text-stone-700 font-medium">
+                              <input
+                                type="checkbox"
+                                checked={card.enabled !== false}
+                                onChange={(e) => updateReportCard(card.id, { enabled: e.target.checked })}
+                              />
+                              Enabled
+                            </label>
+                          )}
+                          {!card.is_core && (
+                            <button type="button"
+                              onClick={() => setReportCards((prev) => prev.filter((c) => c.id !== card.id))}
+                              className="text-red-600 font-medium hover:underline ml-1">
+                              Delete Card
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        {card.fields.map((field) => (
+                          <div key={field.key} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-stone-50 p-2.5 rounded-xl border border-stone-200/70 text-xs">
+                            <input
+                              value={field.label}
+                              onChange={(e) => updateCardField(card.id, field.key, { label: e.target.value })}
+                              className="sm:col-span-5 rounded-lg border border-stone-300 px-2.5 py-1.5 bg-white font-medium"
+                            />
+                            <span className="sm:col-span-2 text-stone-500 font-mono text-[11px]">
+                              {field.type}{field.is_core ? ' · core' : ''}
+                            </span>
+                            <label className="sm:col-span-2 flex items-center gap-1.5 font-medium text-stone-700">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(field.required)}
+                                onChange={(e) => updateCardField(card.id, field.key, { required: e.target.checked })}
+                              />
+                              Required
+                            </label>
+                            <label className="sm:col-span-2 flex items-center gap-1.5 font-medium text-stone-700">
+                              <input
+                                type="checkbox"
+                                checked={field.enabled !== false}
+                                onChange={(e) => updateCardField(card.id, field.key, { enabled: e.target.checked })}
+                              />
+                              Visible
+                            </label>
+                            <div className="sm:col-span-1 text-right">
+                              {!field.is_core && (
+                                <button type="button" onClick={() => removeCardField(card.id, field.key)}
+                                  className="text-red-600 font-bold hover:underline">×</button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center pt-1">
+                        <input
+                          placeholder="New Field Label"
+                          value={fDraft.label}
+                          onChange={(e) => setCardFieldDrafts((prev) => ({ ...prev, [card.id]: { ...fDraft, label: e.target.value } }))}
+                          className="sm:col-span-4 rounded-lg border border-stone-300 px-3 py-1.5 text-xs"
+                        />
+                        <select
+                          value={fDraft.type}
+                          onChange={(e) => setCardFieldDrafts((prev) => ({ ...prev, [card.id]: { ...fDraft, type: e.target.value } }))}
+                          className="sm:col-span-2 rounded-lg border border-stone-300 px-2 py-1.5 text-xs bg-white"
+                        >
+                          <option value="text">Text</option>
+                          <option value="textarea">Long Text</option>
+                          <option value="number">Number</option>
+                          <option value="select">Dropdown</option>
+                          <option value="checkbox">Checkbox</option>
+                        </select>
+                        {fDraft.type === 'select' && (
+                          <input
+                            placeholder="Options (comma-separated)"
+                            value={fDraft.optionsText}
+                            onChange={(e) => setCardFieldDrafts((prev) => ({ ...prev, [card.id]: { ...fDraft, optionsText: e.target.value } }))}
+                            className="sm:col-span-3 rounded-lg border border-stone-300 px-3 py-1.5 text-xs"
+                          />
+                        )}
+                        <label className="sm:col-span-2 flex items-center gap-1.5 text-xs text-stone-700">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(fDraft.required)}
+                            onChange={(e) => setCardFieldDrafts((prev) => ({ ...prev, [card.id]: { ...fDraft, required: e.target.checked } }))}
+                          />
+                          Required
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => handleAddFieldToCard(card.id)}
+                          className="px-3 py-1.5 rounded-lg bg-stone-800 text-white text-xs font-medium hover:bg-stone-900"
+                        >
+                          + Add Field
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

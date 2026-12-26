@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { evaluateOutletLocation, formatDistance, getBrowserLocation } from '../lib/geo';
 import { buildEveningReportSummary, getWhatsAppUrl } from '../lib/whatsappSummary';
+import { DEFAULT_REPORT_CARDS, fetchDailyReportConfig } from '../lib/dailyReportConfig';
 
 const DRAFT_KEY = 'fee_daily_report_draft_v1';
 
@@ -63,7 +64,8 @@ const initialForm = {
   operational_challenges: [],
   support_required: '',
   tomorrow_outlet_label: '',
-  tomorrow_focus: ''
+  tomorrow_focus: '',
+  custom_fields: {}
 };
 
 export default function DailyReportForm({ onSubmitted }) {
@@ -71,6 +73,7 @@ export default function DailyReportForm({ onSubmitted }) {
   const draftKey = `${DRAFT_KEY}_${profile?.fee_id || 'anon'}`;
   const [fees, setFees] = useState([]);
   const [outlets, setOutlets] = useState([]);
+  const [reportCards, setReportCards] = useState(DEFAULT_REPORT_CARDS);
   const [activeCard, setActiveCard] = useState(0);
   const [form, setForm] = useState(() => {
     try {
@@ -112,12 +115,14 @@ export default function DailyReportForm({ onSubmitted }) {
 
   useEffect(() => {
     async function loadMasters() {
-      const [feeRes, outletRes] = await Promise.all([
+      const [feeRes, outletRes, cfgCards] = await Promise.all([
         supabase.from('fees').select('*').eq('status', 'Active').eq('role', 'fee').order('full_name'),
-        supabase.from('outlets').select('*').eq('status', 'Active').order('store_name')
+        supabase.from('outlets').select('*').eq('status', 'Active').order('store_name'),
+        fetchDailyReportConfig(supabase)
       ]);
       if (feeRes.data) setFees(feeRes.data);
       if (outletRes.data) setOutlets(outletRes.data);
+      setReportCards(cfgCards);
     }
     loadMasters();
   }, []);
@@ -153,6 +158,28 @@ export default function DailyReportForm({ onSubmitted }) {
 
   const setField = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 
+  const setCustomField = (key, value) =>
+    setForm((prev) => ({
+      ...prev,
+      custom_fields: { ...(prev.custom_fields || {}), [key]: value }
+    }));
+
+  const enabledCards = useMemo(
+    () => reportCards.filter((c) => c.enabled !== false),
+    [reportCards]
+  );
+
+  const currentCard = enabledCards[activeCard] || enabledCards[0] || DEFAULT_REPORT_CARDS[0];
+
+  const getFieldMeta = (card, key, fallbackLabel, fallbackReq = false) => {
+    const f = card?.fields?.find((x) => x.key === key);
+    return {
+      label: f?.label || fallbackLabel,
+      required: f ? Boolean(f.required) : fallbackReq,
+      enabled: f ? f.enabled !== false : true
+    };
+  };
+
   const toggleMulti = (key, option) => {
     setForm((prev) => {
       const exists = prev[key].includes(option);
@@ -168,26 +195,31 @@ export default function DailyReportForm({ onSubmitted }) {
       setActiveCard(0);
       return 'Please select Report Date and FEE.';
     }
-    if (!isOffDay) {
-      if (!form.outlet_id) {
-        setActiveCard(0);
-        return 'Please select your Assigned Outlet in Card 1.';
+    if (isOffDay) return null;
+
+    for (let idx = 0; idx < enabledCards.length; idx++) {
+      const card = enabledCards[idx];
+      for (const f of card.fields || []) {
+        if (f.enabled === false || !f.required) continue;
+        if (card.id === 'staff_training' && !form.training_conducted && f.is_core) continue;
+
+        const val = f.is_core ? form[f.key] : (form.custom_fields || {})[f.key];
+        const isEmpty =
+          val === undefined ||
+          val === null ||
+          val === '' ||
+          val === false ||
+          (Array.isArray(val) && val.length === 0);
+
+        if (isEmpty) {
+          setActiveCard(idx);
+          return `Please complete required field "${f.label}" in Card 0${idx + 1} (${card.title}).`;
+        }
       }
-      if (form.outlet_id === 'OTHER' && !form.other_outlet_name.trim()) {
-        setActiveCard(0);
-        return 'Please enter the Other Outlet ID & Store Name in Card 1.';
-      }
-      if (!form.in_time || !form.out_time) {
-        setActiveCard(0);
-        return 'Please enter both In Time and Out Time in Card 1.';
-      }
-      if (!form.variant_breakdown.trim()) {
-        setActiveCard(3);
-        return 'Please enter Variant-wise breakdown in Card 4 (Sales & Pack Mix).';
-      }
-      if (!form.tomorrow_outlet_label || !form.tomorrow_focus.trim()) {
-        setActiveCard(4);
-        return 'Please select Tomorrow’s Store and Focus in Card 5.';
+
+      if (card.id === 'shift_location' && form.outlet_id === 'OTHER' && !form.other_outlet_name.trim()) {
+        setActiveCard(idx);
+        return 'Please enter the Other Outlet ID & Store Name in Card 01.';
       }
     }
     return null;
@@ -268,6 +300,7 @@ export default function DailyReportForm({ onSubmitted }) {
       support_required: form.support_required,
       tomorrow_outlet_label: form.tomorrow_outlet_label,
       tomorrow_focus: form.tomorrow_focus,
+      custom_fields: form.custom_fields || {},
       submitted_at: submittedAt,
       submit_latitude: activeGps?.latitude ?? null,
       submit_longitude: activeGps?.longitude ?? null,
@@ -311,6 +344,71 @@ export default function DailyReportForm({ onSubmitted }) {
     setStatus({ type: 'success', message: 'Daily Fragrance Experience report submitted!' });
   };
 
+  const renderCustomFields = (card) => {
+    const customList = (card?.fields || []).filter((f) => !f.is_core && f.enabled !== false);
+    if (customList.length === 0) return null;
+    return (
+      <div className="space-y-3 pt-2 border-t border-stone-100">
+        {customList.map((f) => {
+          const val = (form.custom_fields || {})[f.key];
+          if (f.type === 'checkbox') {
+            return (
+              <label key={f.key} className="flex items-center gap-2.5 text-sm font-medium text-stone-800 bg-stone-50 p-3 rounded-xl border border-stone-200">
+                <input
+                  type="checkbox"
+                  checked={Boolean(val)}
+                  onChange={(e) => setCustomField(f.key, e.target.checked)}
+                />
+                <span>{f.label}{f.required ? ' *' : ''}</span>
+              </label>
+            );
+          }
+          if (f.type === 'select') {
+            return (
+              <label key={f.key} className="block text-xs font-semibold text-stone-700">
+                {f.label}{f.required ? ' *' : ''}
+                <select
+                  value={val || ''}
+                  onChange={(e) => setCustomField(f.key, e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm bg-white"
+                >
+                  <option value="">Select option</option>
+                  {(f.options || []).map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              </label>
+            );
+          }
+          if (f.type === 'textarea') {
+            return (
+              <label key={f.key} className="block text-xs font-semibold text-stone-700">
+                {f.label}{f.required ? ' *' : ''}
+                <textarea
+                  rows={2}
+                  value={val || ''}
+                  onChange={(e) => setCustomField(f.key, e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
+                />
+              </label>
+            );
+          }
+          return (
+            <label key={f.key} className="block text-xs font-semibold text-stone-700">
+              {f.label}{f.required ? ' *' : ''}
+              <input
+                type={f.type === 'number' ? 'number' : 'text'}
+                value={val ?? ''}
+                onChange={(e) => setCustomField(f.key, e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
+              />
+            </label>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-5 max-w-3xl mx-auto">
       {/* Fragrance Experience Header & Card Selector */}
@@ -321,7 +419,7 @@ export default function DailyReportForm({ onSubmitted }) {
               Fragrance Experience Expert · Daily Log
             </span>
             <h2 className="text-lg font-bold text-stone-900 mt-0.5">
-              {isOffDay ? SECTIONS[0].title : SECTIONS[activeCard].title}
+              {isOffDay ? enabledCards[0]?.title : currentCard?.title}
             </h2>
           </div>
           <div className="flex items-center gap-2">
@@ -330,22 +428,22 @@ export default function DailyReportForm({ onSubmitted }) {
             </span>
             {!isOffDay && (
               <span className="text-xs font-medium text-stone-500">
-                Card {activeCard + 1} of {SECTIONS.length}
+                Card {activeCard + 1} of {enabledCards.length}
               </span>
             )}
           </div>
         </div>
 
         {!isOffDay && (
-          <div className="grid grid-cols-5 gap-1.5">
-            {SECTIONS.map((s) => {
-              const isCurrent = activeCard === s.id;
-              const isCompleted = s.id < activeCard;
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            {enabledCards.map((s, idx) => {
+              const isCurrent = activeCard === idx;
+              const isCompleted = idx < activeCard;
               return (
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => { setActiveCard(s.id); setStatus({ type: '', message: '' }); }}
+                  onClick={() => { setActiveCard(idx); setStatus({ type: '', message: '' }); }}
                   className={`p-2 rounded-xl text-left border transition-all ${
                     isCurrent
                       ? 'bg-stone-900 text-white border-stone-900 shadow-sm'
@@ -355,7 +453,7 @@ export default function DailyReportForm({ onSubmitted }) {
                   }`}
                 >
                   <div className={`text-[10px] font-bold uppercase ${isCurrent ? 'text-amber-300' : 'text-stone-400'}`}>
-                    0{s.id + 1}
+                    0{idx + 1}
                   </div>
                   <div className="text-xs font-semibold truncate mt-0.5">{s.title}</div>
                 </button>
@@ -366,12 +464,12 @@ export default function DailyReportForm({ onSubmitted }) {
       </div>
 
       {/* CARD 1: SHIFT & LOCATION */}
-      {(activeCard === 0 || isOffDay) && (
-        <section key="card-0" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
+      {(currentCard?.id === 'shift_location' || isOffDay) && (
+        <section key="card-shift" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
           <div className="border-b border-stone-100 pb-3">
             <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 01</span>
-            <h3 className="text-base font-bold text-stone-900">Shift & Attendance Details</h3>
-            <p className="text-xs text-stone-500">{SECTIONS[0].subtitle}</p>
+            <h3 className="text-base font-bold text-stone-900">{enabledCards[0]?.title || 'Shift & Location'}</h3>
+            <p className="text-xs text-stone-500">{enabledCards[0]?.subtitle}</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -497,7 +595,7 @@ export default function DailyReportForm({ onSubmitted }) {
           {!isOffDay && (
             <div className="grid grid-cols-2 gap-4">
               <label className="text-xs font-semibold text-stone-700">
-                In Time *
+                {getFieldMeta(currentCard, 'in_time', 'In Time', true).label}{getFieldMeta(currentCard, 'in_time', 'In Time', true).required ? ' *' : ''}
                 <input
                   type="time"
                   value={form.in_time}
@@ -506,7 +604,7 @@ export default function DailyReportForm({ onSubmitted }) {
                 />
               </label>
               <label className="text-xs font-semibold text-stone-700">
-                Out Time *
+                {getFieldMeta(currentCard, 'out_time', 'Out Time', true).label}{getFieldMeta(currentCard, 'out_time', 'Out Time', true).required ? ' *' : ''}
                 <input
                   type="time"
                   value={form.out_time}
@@ -516,17 +614,18 @@ export default function DailyReportForm({ onSubmitted }) {
               </label>
             </div>
           )}
+          {!isOffDay && renderCustomFields(currentCard)}
         </section>
       )}
 
       {/* CARD 2: STAFF TRAINING */}
-      {!isOffDay && activeCard === 1 && (
+      {!isOffDay && currentCard?.id === 'staff_training' && (
         <section key="card-1" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
           <div className="flex items-start justify-between gap-4 border-b border-stone-100 pb-3">
             <div>
-              <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 02</span>
-              <h3 className="text-base font-bold text-stone-900">Staff Training & Fragrance Education</h3>
-              <p className="text-xs text-stone-500">{SECTIONS[1].subtitle}</p>
+              <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 0{activeCard + 1}</span>
+              <h3 className="text-base font-bold text-stone-900">{currentCard.title}</h3>
+              <p className="text-xs text-stone-500">{currentCard.subtitle}</p>
             </div>
             <label className="flex items-center gap-2 text-xs font-semibold text-stone-700 bg-stone-50 px-3 py-2 rounded-xl border border-stone-200">
               <input
@@ -606,16 +705,17 @@ export default function DailyReportForm({ onSubmitted }) {
               No training conducted today. Click <strong>Next Card</strong> to continue.
             </p>
           )}
+          {renderCustomFields(currentCard)}
         </section>
       )}
 
       {/* CARD 3: CUSTOMER TRIALS */}
-      {!isOffDay && activeCard === 2 && (
+      {!isOffDay && currentCard?.id === 'customer_trials' && (
         <section key="card-2" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
           <div className="border-b border-stone-100 pb-3">
-            <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 03</span>
-            <h3 className="text-base font-bold text-stone-900">Customer Scent Trials & Consultations</h3>
-            <p className="text-xs text-stone-500">{SECTIONS[2].subtitle}</p>
+            <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 0{activeCard + 1}</span>
+            <h3 className="text-base font-bold text-stone-900">{currentCard.title}</h3>
+            <p className="text-xs text-stone-500">{currentCard.subtitle}</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -661,7 +761,8 @@ export default function DailyReportForm({ onSubmitted }) {
           </div>
 
           <label className="block text-xs font-semibold text-stone-700">
-            Customer Feedback / Scent Preferences & Objections
+            {getFieldMeta(currentCard, 'feedback_notes', 'Customer Feedback / Scent Preferences & Objections').label}
+            {getFieldMeta(currentCard, 'feedback_notes', '').required ? ' *' : ''}
             <textarea
               rows={3}
               placeholder="e.g., Customers loved woody/oud notes; asked for travel-size 18ml packs..."
@@ -670,17 +771,18 @@ export default function DailyReportForm({ onSubmitted }) {
               className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
             />
           </label>
+          {renderCustomFields(currentCard)}
         </section>
       )}
 
       {/* CARD 4: SALES & PACK MIX */}
-      {!isOffDay && activeCard === 3 && (
+      {!isOffDay && currentCard?.id === 'sales_pack_mix' && (
         <section key="card-3" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
           <div className="flex items-center justify-between border-b border-stone-100 pb-3">
             <div>
-              <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 04</span>
-              <h3 className="text-base font-bold text-stone-900">Daily Sales & Perfume Pack Mix</h3>
-              <p className="text-xs text-stone-500">{SECTIONS[3].subtitle}</p>
+              <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 0{activeCard + 1}</span>
+              <h3 className="text-base font-bold text-stone-900">{currentCard.title}</h3>
+              <p className="text-xs text-stone-500">{currentCard.subtitle}</p>
             </div>
             <span className="text-xs font-bold px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
               Total Units: {totalUnits}
@@ -736,16 +838,17 @@ export default function DailyReportForm({ onSubmitted }) {
                 className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
             </label>
           </div>
+          {renderCustomFields(currentCard)}
         </section>
       )}
 
       {/* CARD 5: LMS & TOMORROW'S PLAN */}
-      {!isOffDay && activeCard === 4 && (
+      {!isOffDay && currentCard?.id === 'lms_plan' && (
         <section key="card-4" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
           <div className="border-b border-stone-100 pb-3">
-            <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 05</span>
-            <h3 className="text-base font-bold text-stone-900">LMS Progress & Tomorrow’s Store Plan</h3>
-            <p className="text-xs text-stone-500">{SECTIONS[4].subtitle}</p>
+            <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 0{activeCard + 1}</span>
+            <h3 className="text-base font-bold text-stone-900">{currentCard.title}</h3>
+            <p className="text-xs text-stone-500">{currentCard.subtitle}</p>
           </div>
 
           <div className="grid grid-cols-3 gap-3">
@@ -787,13 +890,26 @@ export default function DailyReportForm({ onSubmitted }) {
               </select>
             </label>
             <label className="text-xs font-semibold text-stone-700">
-              Tomorrow’s Focus *
+              {getFieldMeta(currentCard, 'tomorrow_focus', 'Tomorrow’s Focus', true).label}{getFieldMeta(currentCard, 'tomorrow_focus', '', true).required ? ' *' : ''}
               <input type="text" placeholder="Key follow-up goal"
                 value={form.tomorrow_focus}
                 onChange={(e) => setField('tomorrow_focus', e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
             </label>
           </div>
+          {renderCustomFields(currentCard)}
+        </section>
+      )}
+
+      {/* CUSTOM ADMIN-ADDED CARDS */}
+      {!isOffDay && currentCard && !currentCard.is_core && (
+        <section key={currentCard.id} className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
+          <div className="border-b border-stone-100 pb-3">
+            <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 0{activeCard + 1}</span>
+            <h3 className="text-base font-bold text-stone-900">{currentCard.title}</h3>
+            {currentCard.subtitle && <p className="text-xs text-stone-500">{currentCard.subtitle}</p>}
+          </div>
+          {renderCustomFields(currentCard)}
         </section>
       )}
 
@@ -869,7 +985,7 @@ export default function DailyReportForm({ onSubmitted }) {
           <div />
         )}
 
-        {!isOffDay && activeCard < SECTIONS.length - 1 ? (
+        {!isOffDay && activeCard < enabledCards.length - 1 ? (
           <button
             type="button"
             onClick={() => { setActiveCard((c) => c + 1); setStatus({ type: '', message: '' }); }}
