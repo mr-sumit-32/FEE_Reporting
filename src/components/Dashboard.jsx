@@ -5,7 +5,8 @@ import { formatDistance } from '../lib/geo';
 import PerfumeLoader from './PerfumeLoader';
 
 const formatINR = (val) => `₹${Number(val || 0).toLocaleString('en-IN')}`;
-const toIso = (d) => d.toISOString().slice(0, 10);
+const toIso = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 export default function Dashboard() {
   const { isManager, profile } = useAuth();
@@ -26,6 +27,12 @@ export default function Dashboard() {
       const today = toIso(now);
       setFromDate(today);
       setToDate(today);
+    } else if (preset === 'yesterday') {
+      const y = new Date(now);
+      y.setDate(now.getDate() - 1);
+      const yesterday = toIso(y);
+      setFromDate(yesterday);
+      setToDate(yesterday);
     } else if (preset === '7d') {
       const start = new Date(now);
       start.setDate(now.getDate() - 6);
@@ -123,9 +130,14 @@ export default function Dashboard() {
     return Array.from(map.values()).sort((a, b) => b.sales - a.sales);
   }, [scorecard, isManager]);
 
-  const todayStr = toIso(new Date());
+  const now = new Date();
+  const todayStr = toIso(now);
+  const yDate = new Date(now);
+  yDate.setDate(now.getDate() - 1);
+  const yesterdayStr = toIso(yDate);
   const isAll = !fromDate && !toDate;
   const isToday = fromDate === todayStr && toDate === todayStr;
+  const isYesterday = fromDate === yesterdayStr && toDate === yesterdayStr;
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
@@ -136,6 +148,7 @@ export default function Dashboard() {
           {[
             ['all', 'All Time', isAll],
             ['today', 'Today', isToday],
+            ['yesterday', 'Yesterday', isYesterday],
             ['7d', 'Last 7 Days', false],
             ['month', 'This Month', false]
           ].map(([key, label, active]) => (
