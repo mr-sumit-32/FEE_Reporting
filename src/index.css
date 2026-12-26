@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@keyframes perfumeCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mistRise {
+  0%, 100% {
+    opacity: 0.25;
+    transform: translateY(2px) scale(0.92);
+  }
+  50% {
+    opacity: 0.9;
+    transform: translateY(-4px) scale(1.06);
+  }
+}
+
+@keyframes bottleFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.animate-perfume-card {
+  animation: perfumeCardIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-mist {
+  animation: mistRise 1.6s ease-in-out infinite;
+}
+
+.animate-bottle {
+  animation: bottleFloat 2.2s ease-in-out infinite;
+}

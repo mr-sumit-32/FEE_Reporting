@@ -1,0 +1,892 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { supabase } from '../lib/supabase';
+import { useAuth } from '../context/AuthContext';
+import { evaluateOutletLocation, formatDistance, getBrowserLocation } from '../lib/geo';
+import { buildEveningReportSummary, getWhatsAppUrl } from '../lib/whatsappSummary';
+
+const DRAFT_KEY = 'fee_daily_report_draft_v1';
+
+const SECTIONS = [
+  { id: 0, title: 'Shift & Location', subtitle: 'Attendance, store & GPS verification' },
+  { id: 1, title: 'Staff Training', subtitle: 'Fragrance notes, pitch & knowledge lift' },
+  { id: 2, title: 'Customer Trials', subtitle: 'Walk-ins, scent trials & consultations' },
+  { id: 3, title: 'Sales & Pack Mix', subtitle: 'Bottle & deo units, variants & revenue' },
+  { id: 4, title: 'LMS & Next Plan', subtitle: 'Learning progress & tomorrow’s focus' }
+];
+
+const initialForm = {
+  report_date: new Date().toISOString().slice(0, 10),
+  fee_id: '',
+  outlet_id: '',
+  other_outlet_name: '',
+  shift_status: 'Regular Store Visit',
+  in_time: '',
+  out_time: '',
+  training_conducted: true,
+  staff_present: 0,
+  staff_trained: 0,
+  new_staff_trained: 0,
+  training_duration: '30 mins',
+  training_topics: [],
+  live_demo_done: false,
+  fragrance_categories: [],
+  top_3_products: '',
+  knowledge_before: 3,
+  knowledge_after: 4,
+  staff_knowledge_gaps: '',
+  customers_attended: 0,
+  perfume_trials_given: 0,
+  consultations_conducted: 0,
+  positive_feedback: [],
+  customer_objections: [],
+  feedback_notes: '',
+  units_18ml: 0,
+  units_30ml: 0,
+  units_75ml: 0,
+  units_100ml: 0,
+  units_deo_150ml: 0,
+  units_gift_pack_18ml: 0,
+  variant_breakdown: '',
+  sales_amount: 0,
+  daily_target: 0,
+  mtd_achievement: 0,
+  best_selling_category: '18ml',
+  best_selling_variant: '',
+  stock_movement: 'Moderate',
+  lms_completed_today: 0,
+  lms_pending_total: 0,
+  lms_status: 'On Track',
+  confidence_rating: 4,
+  taught_well_today: '',
+  learned_today: '',
+  improvement_areas: [],
+  operational_challenges: [],
+  support_required: '',
+  tomorrow_outlet_label: '',
+  tomorrow_focus: ''
+};
+
+export default function DailyReportForm({ onSubmitted }) {
+  const { profile, isManager } = useAuth();
+  const draftKey = `${DRAFT_KEY}_${profile?.fee_id || 'anon'}`;
+  const [fees, setFees] = useState([]);
+  const [outlets, setOutlets] = useState([]);
+  const [activeCard, setActiveCard] = useState(0);
+  const [form, setForm] = useState(() => {
+    try {
+      const saved = localStorage.getItem(draftKey);
+      const parsed = saved ? JSON.parse(saved) : {};
+      return {
+        ...initialForm,
+        ...parsed,
+        fee_id: !isManager && profile?.fee_id ? profile.fee_id : parsed.fee_id || profile?.fee_id || ''
+      };
+    } catch {
+      return { ...initialForm, fee_id: profile?.fee_id || '' };
+    }
+  });
+  const [status, setStatus] = useState({ type: '', message: '' });
+  const [submittedSummary, setSubmittedSummary] = useState('');
+  const [copiedWa, setCopiedWa] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [gps, setGps] = useState(null);
+  const [gpsLoading, setGpsLoading] = useState(false);
+
+  const captureGps = useCallback(async () => {
+    setGpsLoading(true);
+    const pos = await getBrowserLocation();
+    setGps(pos);
+    setGpsLoading(false);
+    return pos;
+  }, []);
+
+  useEffect(() => {
+    captureGps();
+  }, [captureGps]);
+
+  useEffect(() => {
+    if (!isManager && profile?.fee_id && form.fee_id !== profile.fee_id) {
+      setForm((prev) => ({ ...prev, fee_id: profile.fee_id }));
+    }
+  }, [isManager, profile?.fee_id, form.fee_id]);
+
+  useEffect(() => {
+    async function loadMasters() {
+      const [feeRes, outletRes] = await Promise.all([
+        supabase.from('fees').select('*').eq('status', 'Active').eq('role', 'fee').order('full_name'),
+        supabase.from('outlets').select('*').eq('status', 'Active').order('store_name')
+      ]);
+      if (feeRes.data) setFees(feeRes.data);
+      if (outletRes.data) setOutlets(outletRes.data);
+    }
+    loadMasters();
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(draftKey, JSON.stringify(form));
+  }, [form, draftKey]);
+
+  const assignedOutlets = useMemo(() => {
+    if (!form.fee_id) return [];
+    return outlets.filter((o) => o.assigned_fee_id === form.fee_id);
+  }, [outlets, form.fee_id]);
+
+  const totalUnits =
+    Number(form.units_18ml || 0) +
+    Number(form.units_30ml || 0) +
+    Number(form.units_75ml || 0) +
+    Number(form.units_100ml || 0) +
+    Number(form.units_deo_150ml || 0) +
+    Number(form.units_gift_pack_18ml || 0);
+
+  const isOffDay = form.shift_status === 'Week Off' || form.shift_status === 'Store Closed';
+
+  const selectedOutletObj = useMemo(
+    () => outlets.find((o) => o.outlet_id === form.outlet_id) || null,
+    [outlets, form.outlet_id]
+  );
+
+  const liveLocationCheck = useMemo(
+    () => evaluateOutletLocation(gps, selectedOutletObj),
+    [gps, selectedOutletObj]
+  );
+
+  const setField = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
+
+  const toggleMulti = (key, option) => {
+    setForm((prev) => {
+      const exists = prev[key].includes(option);
+      return {
+        ...prev,
+        [key]: exists ? prev[key].filter((x) => x !== option) : [...prev[key], option]
+      };
+    });
+  };
+
+  const validateBeforeSubmit = () => {
+    if (!form.report_date || !form.fee_id) {
+      setActiveCard(0);
+      return 'Please select Report Date and FEE.';
+    }
+    if (!isOffDay) {
+      if (!form.outlet_id) {
+        setActiveCard(0);
+        return 'Please select your Assigned Outlet in Card 1.';
+      }
+      if (form.outlet_id === 'OTHER' && !form.other_outlet_name.trim()) {
+        setActiveCard(0);
+        return 'Please enter the Other Outlet ID & Store Name in Card 1.';
+      }
+      if (!form.in_time || !form.out_time) {
+        setActiveCard(0);
+        return 'Please enter both In Time and Out Time in Card 1.';
+      }
+      if (!form.variant_breakdown.trim()) {
+        setActiveCard(3);
+        return 'Please enter Variant-wise breakdown in Card 4 (Sales & Pack Mix).';
+      }
+      if (!form.tomorrow_outlet_label || !form.tomorrow_focus.trim()) {
+        setActiveCard(4);
+        return 'Please select Tomorrow’s Store and Focus in Card 5.';
+      }
+    }
+    return null;
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const validationErr = validateBeforeSubmit();
+    if (validationErr) {
+      setStatus({ type: 'error', message: validationErr });
+      return;
+    }
+
+    setSubmitting(true);
+    setStatus({ type: '', message: '' });
+
+    const selectedOutlet = outlets.find((o) => o.outlet_id === form.outlet_id);
+    const activeGps = isOffDay ? gps : (gps || (await captureGps()));
+    const locEval = evaluateOutletLocation(activeGps, selectedOutlet);
+    const submittedAt = new Date().toISOString();
+
+    const outletLabel =
+      form.outlet_id === 'OTHER'
+        ? `Other: ${form.other_outlet_name}`
+        : selectedOutlet
+          ? `${selectedOutlet.outlet_id} - ${selectedOutlet.store_name} (${selectedOutlet.city})`
+          : isOffDay
+            ? form.shift_status
+            : '';
+
+    const payload = {
+      report_date: form.report_date,
+      fee_id: form.fee_id,
+      outlet_id: form.outlet_id === 'OTHER' || !form.outlet_id ? null : form.outlet_id,
+      outlet_label_snapshot: outletLabel,
+      shift_status: form.shift_status,
+      in_time: isOffDay ? null : form.in_time || null,
+      out_time: isOffDay ? null : form.out_time || null,
+      training_conducted: isOffDay ? false : form.training_conducted,
+      staff_present: isOffDay ? 0 : Number(form.staff_present),
+      staff_trained: isOffDay ? 0 : Number(form.staff_trained),
+      new_staff_trained: isOffDay ? 0 : Number(form.new_staff_trained),
+      training_duration: form.training_conducted ? form.training_duration : null,
+      training_topics: form.training_topics,
+      live_demo_done: form.live_demo_done,
+      fragrance_categories: form.fragrance_categories,
+      top_3_products: form.top_3_products,
+      knowledge_before: form.training_conducted ? Number(form.knowledge_before) : null,
+      knowledge_after: form.training_conducted ? Number(form.knowledge_after) : null,
+      staff_knowledge_gaps: form.staff_knowledge_gaps,
+      customers_attended: isOffDay ? 0 : Number(form.customers_attended),
+      perfume_trials_given: isOffDay ? 0 : Number(form.perfume_trials_given),
+      consultations_conducted: isOffDay ? 0 : Number(form.consultations_conducted),
+      positive_feedback: form.positive_feedback,
+      customer_objections: form.customer_objections,
+      feedback_notes: form.feedback_notes,
+      units_18ml: isOffDay ? 0 : Number(form.units_18ml),
+      units_30ml: isOffDay ? 0 : Number(form.units_30ml),
+      units_75ml: isOffDay ? 0 : Number(form.units_75ml),
+      units_100ml: isOffDay ? 0 : Number(form.units_100ml),
+      units_deo_150ml: isOffDay ? 0 : Number(form.units_deo_150ml),
+      units_gift_pack_18ml: isOffDay ? 0 : Number(form.units_gift_pack_18ml),
+      variant_breakdown: form.variant_breakdown,
+      sales_amount: isOffDay ? 0 : Number(form.sales_amount),
+      daily_target: isOffDay ? 0 : Number(form.daily_target),
+      mtd_achievement: isOffDay ? 0 : Number(form.mtd_achievement),
+      best_selling_category: isOffDay ? null : form.best_selling_category,
+      best_selling_variant: form.best_selling_variant,
+      stock_movement: form.stock_movement,
+      lms_completed_today: Number(form.lms_completed_today),
+      lms_pending_total: Number(form.lms_pending_total),
+      lms_status: form.lms_status,
+      confidence_rating: isOffDay ? null : Number(form.confidence_rating),
+      taught_well_today: form.taught_well_today,
+      learned_today: form.learned_today,
+      improvement_areas: form.improvement_areas,
+      operational_challenges: form.operational_challenges,
+      support_required: form.support_required,
+      tomorrow_outlet_label: form.tomorrow_outlet_label,
+      tomorrow_focus: form.tomorrow_focus,
+      submitted_at: submittedAt,
+      submit_latitude: activeGps?.latitude ?? null,
+      submit_longitude: activeGps?.longitude ?? null,
+      submit_accuracy_m: activeGps?.accuracy ?? null,
+      distance_from_outlet_m: locEval.distanceMeters,
+      location_status: locEval.status
+    };
+
+    const { error } = await supabase.from('daily_reports').insert([payload]);
+    setSubmitting(false);
+
+    if (error) {
+      setStatus({ type: 'error', message: error.message });
+      return;
+    }
+
+    const empName =
+      profile?.fee_id === form.fee_id
+        ? profile.full_name
+        : fees.find((f) => f.fee_id === form.fee_id)?.full_name || form.fee_id;
+    const storeDisplay =
+      form.outlet_id === 'OTHER'
+        ? form.other_outlet_name
+        : selectedOutlet?.store_name || outletLabel;
+
+    const waText = buildEveningReportSummary({
+      payload,
+      employeeName: empName,
+      storeName: storeDisplay
+    });
+
+    localStorage.removeItem(draftKey);
+    setForm({
+      ...initialForm,
+      report_date: form.report_date,
+      fee_id: !isManager && profile?.fee_id ? profile.fee_id : ''
+    });
+    setActiveCard(0);
+    setSubmittedSummary(waText);
+    setCopiedWa(false);
+    setStatus({ type: 'success', message: 'Daily Fragrance Experience report submitted!' });
+  };
+
+  return (
+    <form onSubmit={handleSubmit} noValidate className="space-y-5 max-w-3xl mx-auto">
+      {/* Fragrance Experience Header & Card Selector */}
+      <div className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-[11px] uppercase tracking-widest text-amber-700 font-semibold">
+              Fragrance Experience Expert · Daily Log
+            </span>
+            <h2 className="text-lg font-bold text-stone-900 mt-0.5">
+              {isOffDay ? SECTIONS[0].title : SECTIONS[activeCard].title}
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+              {totalUnits} Units Logged
+            </span>
+            {!isOffDay && (
+              <span className="text-xs font-medium text-stone-500">
+                Card {activeCard + 1} of {SECTIONS.length}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {!isOffDay && (
+          <div className="grid grid-cols-5 gap-1.5">
+            {SECTIONS.map((s) => {
+              const isCurrent = activeCard === s.id;
+              const isCompleted = s.id < activeCard;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => { setActiveCard(s.id); setStatus({ type: '', message: '' }); }}
+                  className={`p-2 rounded-xl text-left border transition-all ${
+                    isCurrent
+                      ? 'bg-stone-900 text-white border-stone-900 shadow-sm'
+                      : isCompleted
+                        ? 'bg-amber-50/70 text-stone-800 border-amber-200 hover:bg-amber-50'
+                        : 'bg-stone-50 text-stone-500 border-stone-200 hover:bg-stone-100'
+                  }`}
+                >
+                  <div className={`text-[10px] font-bold uppercase ${isCurrent ? 'text-amber-300' : 'text-stone-400'}`}>
+                    0{s.id + 1}
+                  </div>
+                  <div className="text-xs font-semibold truncate mt-0.5">{s.title}</div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* CARD 1: SHIFT & LOCATION */}
+      {(activeCard === 0 || isOffDay) && (
+        <section key="card-0" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
+          <div className="border-b border-stone-100 pb-3">
+            <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 01</span>
+            <h3 className="text-base font-bold text-stone-900">Shift & Attendance Details</h3>
+            <p className="text-xs text-stone-500">{SECTIONS[0].subtitle}</p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <label className="text-xs font-semibold text-stone-700">
+              Report Date *
+              <input
+                type="date"
+                value={form.report_date}
+                onChange={(e) => setField('report_date', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm bg-white"
+              />
+            </label>
+
+            <label className="text-xs font-semibold text-stone-700">
+              Fragrance Experience Expert *
+              {isManager ? (
+                <select
+                  value={form.fee_id}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, fee_id: e.target.value, outlet_id: '' }))
+                  }
+                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm bg-white"
+                >
+                  <option value="">Select FEE</option>
+                  {fees.map((f) => (
+                    <option key={f.fee_id} value={f.fee_id}>
+                      {f.full_name} ({f.city} | {f.zone})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  readOnly
+                  value={profile ? `${profile.full_name} (${profile.city} | ${profile.zone})` : ''}
+                  className="mt-1.5 w-full rounded-xl border border-stone-200 bg-stone-100 px-3 py-2.5 text-sm text-stone-700"
+                />
+              )}
+            </label>
+
+            <label className="text-xs font-semibold text-stone-700">
+              Shift Status *
+              <select
+                value={form.shift_status}
+                onChange={(e) => setField('shift_status', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm bg-white"
+              >
+                {['Regular Store Visit', 'Split Shift', 'Training Only', 'Store Closed', 'Week Off'].map(
+                  (s) => (
+                    <option key={s} value={s}>{s}</option>
+                  )
+                )}
+              </select>
+            </label>
+
+            {!isOffDay && (
+              <label className="text-xs font-semibold text-stone-700">
+                Assigned Outlet *
+                <select
+                  disabled={!form.fee_id}
+                  value={form.outlet_id}
+                  onChange={(e) => setField('outlet_id', e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm bg-white disabled:bg-stone-100"
+                >
+                  <option value="">
+                    {form.fee_id ? 'Select assigned outlet' : 'Select FEE first'}
+                  </option>
+                  {assignedOutlets.map((o) => (
+                    <option key={o.outlet_id} value={o.outlet_id}>
+                      {o.outlet_id} - {o.store_name} ({o.city})
+                    </option>
+                  ))}
+                  <option value="OTHER">Other (Specify below)</option>
+                </select>
+              </label>
+            )}
+          </div>
+
+          {form.outlet_id === 'OTHER' && !isOffDay && (
+            <input
+              type="text"
+              placeholder="Enter Outlet ID & Store Name"
+              value={form.other_outlet_name}
+              onChange={(e) => setField('other_outlet_name', e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
+            />
+          )}
+
+          {!isOffDay && (
+            <div className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-stone-700">Submission GPS:</span>
+                {gpsLoading ? (
+                  <span className="text-stone-500">Detecting location...</span>
+                ) : gps ? (
+                  <span className={`px-2.5 py-0.5 rounded-full font-semibold ${
+                    liveLocationCheck.status === 'In Outlet'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : liveLocationCheck.status === 'Outside Outlet'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-stone-200 text-stone-700'
+                  }`}>
+                    {liveLocationCheck.status}
+                    {liveLocationCheck.distanceMeters !== null
+                      ? ` (${formatDistance(liveLocationCheck.distanceMeters)} from outlet)`
+                      : ''}
+                  </span>
+                ) : (
+                  <span className="text-amber-700">Location permission not granted</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={captureGps}
+                disabled={gpsLoading}
+                className="text-amber-700 font-semibold hover:underline disabled:opacity-50"
+              >
+                {gpsLoading ? 'Checking...' : 'Refresh GPS'}
+              </button>
+            </div>
+          )}
+
+          {!isOffDay && (
+            <div className="grid grid-cols-2 gap-4">
+              <label className="text-xs font-semibold text-stone-700">
+                In Time *
+                <input
+                  type="time"
+                  value={form.in_time}
+                  onChange={(e) => setField('in_time', e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
+                />
+              </label>
+              <label className="text-xs font-semibold text-stone-700">
+                Out Time *
+                <input
+                  type="time"
+                  value={form.out_time}
+                  onChange={(e) => setField('out_time', e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
+                />
+              </label>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* CARD 2: STAFF TRAINING */}
+      {!isOffDay && activeCard === 1 && (
+        <section key="card-1" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
+          <div className="flex items-start justify-between gap-4 border-b border-stone-100 pb-3">
+            <div>
+              <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 02</span>
+              <h3 className="text-base font-bold text-stone-900">Staff Training & Fragrance Education</h3>
+              <p className="text-xs text-stone-500">{SECTIONS[1].subtitle}</p>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-semibold text-stone-700 bg-stone-50 px-3 py-2 rounded-xl border border-stone-200">
+              <input
+                type="checkbox"
+                checked={form.training_conducted}
+                onChange={(e) => setField('training_conducted', e.target.checked)}
+              />
+              Training conducted
+            </label>
+          </div>
+
+          {form.training_conducted ? (
+            <div className="space-y-5">
+              <div className="grid grid-cols-3 gap-3">
+                <label className="text-xs font-semibold text-stone-700">
+                  Staff Present
+                  <input type="number" min="0" inputMode="numeric" value={form.staff_present}
+                    onChange={(e) => setField('staff_present', e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+                </label>
+                <label className="text-xs font-semibold text-stone-700">
+                  Staff Trained
+                  <input type="number" min="0" inputMode="numeric" value={form.staff_trained}
+                    onChange={(e) => setField('staff_trained', e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+                </label>
+                <label className="text-xs font-semibold text-stone-700">
+                  New Staff
+                  <input type="number" min="0" inputMode="numeric" value={form.new_staff_trained}
+                    onChange={(e) => setField('new_staff_trained', e.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-stone-50 p-4 rounded-xl border border-stone-200">
+                <label className="text-xs font-semibold text-stone-700">
+                  Knowledge BEFORE (1–5): <strong className="text-amber-700 text-sm">{form.knowledge_before}</strong>
+                  <input type="range" min="1" max="5" value={form.knowledge_before}
+                    onChange={(e) => setField('knowledge_before', e.target.value)} className="w-full mt-2 accent-amber-600" />
+                </label>
+                <label className="text-xs font-semibold text-stone-700">
+                  Knowledge AFTER (1–5): <strong className="text-emerald-700 text-sm">{form.knowledge_after}</strong>
+                  <input type="range" min="1" max="5" value={form.knowledge_after}
+                    onChange={(e) => setField('knowledge_after', e.target.value)} className="w-full mt-2 accent-emerald-600" />
+                </label>
+              </div>
+
+              <div>
+                <p className="text-xs font-semibold text-stone-700 mb-2">Topics Covered</p>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    'Product Knowledge',
+                    'Fragrance Notes & Ingredients',
+                    'Brand Differentiation',
+                    'Pitch & Recommendation Techniques',
+                    'Objection Handling',
+                    'Display / Merchandising'
+                  ].map((topic) => (
+                    <button
+                      key={topic}
+                      type="button"
+                      onClick={() => toggleMulti('training_topics', topic)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                        form.training_topics.includes(topic)
+                          ? 'bg-stone-900 text-amber-200 border-stone-900'
+                          : 'bg-stone-50 text-stone-700 border-stone-300 hover:bg-stone-100'
+                      }`}
+                    >
+                      {topic}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-stone-500 py-4 text-center bg-stone-50 rounded-xl border border-stone-200">
+              No training conducted today. Click <strong>Next Card</strong> to continue.
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* CARD 3: CUSTOMER TRIALS */}
+      {!isOffDay && activeCard === 2 && (
+        <section key="card-2" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
+          <div className="border-b border-stone-100 pb-3">
+            <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 03</span>
+            <h3 className="text-base font-bold text-stone-900">Customer Scent Trials & Consultations</h3>
+            <p className="text-xs text-stone-500">{SECTIONS[2].subtitle}</p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {[
+              ['customers_attended', 'Customers Attended'],
+              ['perfume_trials_given', 'Perfume Trials Given'],
+              ['consultations_conducted', 'Fragrance Consultations']
+            ].map(([key, label]) => (
+              <label key={key} className="text-xs font-semibold text-stone-700 bg-stone-50 p-3 rounded-xl border border-stone-200">
+                {label}
+                <input type="number" min="0" inputMode="numeric" value={form[key]}
+                  onChange={(e) => setField(key, e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm bg-white" />
+              </label>
+            ))}
+          </div>
+
+          <div>
+            <p className="text-xs font-semibold text-stone-700 mb-2">Fragrance Families Trialed</p>
+            <div className="flex flex-wrap gap-2">
+              {[
+                'Woody & Oud',
+                'Floral & Rose',
+                'Citrus & Fresh',
+                'Oriental & Amber',
+                'Musky & Clean',
+                'Gourmand & Sweet'
+              ].map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => toggleMulti('fragrance_categories', cat)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                    form.fragrance_categories.includes(cat)
+                      ? 'bg-stone-900 text-amber-200 border-stone-900'
+                      : 'bg-stone-50 text-stone-700 border-stone-300 hover:bg-stone-100'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="block text-xs font-semibold text-stone-700">
+            Customer Feedback / Scent Preferences & Objections
+            <textarea
+              rows={3}
+              placeholder="e.g., Customers loved woody/oud notes; asked for travel-size 18ml packs..."
+              value={form.feedback_notes}
+              onChange={(e) => setField('feedback_notes', e.target.value)}
+              className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
+            />
+          </label>
+        </section>
+      )}
+
+      {/* CARD 4: SALES & PACK MIX */}
+      {!isOffDay && activeCard === 3 && (
+        <section key="card-3" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
+          <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+            <div>
+              <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 04</span>
+              <h3 className="text-base font-bold text-stone-900">Daily Sales & Perfume Pack Mix</h3>
+              <p className="text-xs text-stone-500">{SECTIONS[3].subtitle}</p>
+            </div>
+            <span className="text-xs font-bold px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+              Total Units: {totalUnits}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+            {[
+              ['units_18ml', '18 ml'],
+              ['units_30ml', '30 ml'],
+              ['units_75ml', '75 ml'],
+              ['units_100ml', '100 ml'],
+              ['units_deo_150ml', 'Deo 150ml'],
+              ['units_gift_pack_18ml', 'Gift 18ml']
+            ].map(([key, label]) => (
+              <label key={key} className="text-xs font-semibold text-stone-700 bg-stone-50 p-2.5 rounded-xl border border-stone-200 text-center">
+                {label}
+                <input type="number" min="0" inputMode="numeric" value={form[key]}
+                  onChange={(e) => setField(key, e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-stone-300 px-2 py-2 text-sm text-center bg-white font-semibold" />
+              </label>
+            ))}
+          </div>
+
+          <label className="block text-xs font-semibold text-stone-700">
+            Variant-wise Breakdown *
+            <textarea
+              rows={2}
+              placeholder="e.g., Lit 18ml (1), Magic 18ml (2), Flow 30ml (1)"
+              value={form.variant_breakdown}
+              onChange={(e) => setField('variant_breakdown', e.target.value)}
+              className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="text-xs font-semibold text-stone-700">
+              Today’s Sales (₹) *
+              <input type="number" min="0" inputMode="decimal" value={form.sales_amount}
+                onChange={(e) => setField('sales_amount', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+            </label>
+            <label className="text-xs font-semibold text-stone-700">
+              Daily Target (₹) *
+              <input type="number" min="0" inputMode="decimal" value={form.daily_target}
+                onChange={(e) => setField('daily_target', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+            </label>
+            <label className="text-xs font-semibold text-stone-700">
+              MTD Achievement (₹) *
+              <input type="number" min="0" inputMode="decimal" value={form.mtd_achievement}
+                onChange={(e) => setField('mtd_achievement', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+            </label>
+          </div>
+        </section>
+      )}
+
+      {/* CARD 5: LMS & TOMORROW'S PLAN */}
+      {!isOffDay && activeCard === 4 && (
+        <section key="card-4" className="animate-perfume-card bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
+          <div className="border-b border-stone-100 pb-3">
+            <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">Card 05</span>
+            <h3 className="text-base font-bold text-stone-900">LMS Progress & Tomorrow’s Store Plan</h3>
+            <p className="text-xs text-stone-500">{SECTIONS[4].subtitle}</p>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <label className="text-xs font-semibold text-stone-700">
+              LMS Done Today
+              <input type="number" min="0" inputMode="numeric" value={form.lms_completed_today}
+                onChange={(e) => setField('lms_completed_today', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+            </label>
+            <label className="text-xs font-semibold text-stone-700">
+              LMS Pending
+              <input type="number" min="0" inputMode="numeric" value={form.lms_pending_total}
+                onChange={(e) => setField('lms_pending_total', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+            </label>
+            <label className="text-xs font-semibold text-stone-700">
+              Confidence (1–5)
+              <input type="number" min="1" max="5" value={form.confidence_rating}
+                onChange={(e) => setField('confidence_rating', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="text-xs font-semibold text-stone-700">
+              Tomorrow’s Store *
+              <select
+                value={form.tomorrow_outlet_label}
+                onChange={(e) => setField('tomorrow_outlet_label', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm bg-white"
+              >
+                <option value="">Select outlet</option>
+                {assignedOutlets.map((o) => (
+                  <option key={o.outlet_id} value={`${o.outlet_id} - ${o.store_name}`}>
+                    {o.outlet_id} - {o.store_name} ({o.city})
+                  </option>
+                ))}
+                <option value="Other">Other</option>
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-stone-700">
+              Tomorrow’s Focus *
+              <input type="text" placeholder="Key follow-up goal"
+                value={form.tomorrow_focus}
+                onChange={(e) => setField('tomorrow_focus', e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
+            </label>
+          </div>
+        </section>
+      )}
+
+      {status.message && (
+        <div
+          className={`p-3.5 rounded-xl text-sm font-medium border ${
+            status.type === 'success'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              : 'bg-red-50 text-red-700 border-red-200'
+          }`}
+        >
+          {status.message}
+        </div>
+      )}
+
+      {submittedSummary && (
+        <div className="bg-white p-5 rounded-2xl border border-emerald-200 shadow-sm space-y-3 animate-perfume-card">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-[11px] uppercase tracking-wider text-emerald-700 font-semibold">
+                WhatsApp Ready
+              </span>
+              <h4 className="text-sm font-bold text-stone-900">Evening Report Summary</h4>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(submittedSummary);
+                  setCopiedWa(true);
+                  setTimeout(() => setCopiedWa(false), 2000);
+                }}
+                className="px-3 py-1.5 rounded-xl border border-stone-300 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+              >
+                {copiedWa ? 'Copied!' : 'Copy Text'}
+              </button>
+              <a
+                href={getWhatsAppUrl(submittedSummary)}
+                target="_blank"
+                rel="noreferrer"
+                className="px-4 py-1.5 rounded-xl bg-[#25D366] text-white text-xs font-bold hover:brightness-95 shadow-sm"
+              >
+                Share on WhatsApp
+              </a>
+              {onSubmitted && (
+                <button
+                  type="button"
+                  onClick={() => onSubmitted()}
+                  className="px-3 py-1.5 rounded-xl bg-stone-900 text-amber-200 text-xs font-semibold hover:bg-stone-800"
+                >
+                  View My Progress →
+                </button>
+              )}
+            </div>
+          </div>
+          <pre className="text-xs text-stone-700 bg-stone-50 p-3 rounded-xl border border-stone-200 whitespace-pre-wrap font-sans">
+            {submittedSummary}
+          </pre>
+        </div>
+      )}
+
+      {/* Card Navigation & Submit Footer */}
+      <div className="flex items-center justify-between gap-3">
+        {!isOffDay && activeCard > 0 ? (
+          <button
+            type="button"
+            onClick={() => { setActiveCard((c) => c - 1); setStatus({ type: '', message: '' }); }}
+            className="px-5 py-3 rounded-xl border border-stone-300 bg-white text-stone-700 font-semibold text-sm hover:bg-stone-50"
+          >
+            ← Previous Card
+          </button>
+        ) : (
+          <div />
+        )}
+
+        {!isOffDay && activeCard < SECTIONS.length - 1 ? (
+          <button
+            type="button"
+            onClick={() => { setActiveCard((c) => c + 1); setStatus({ type: '', message: '' }); }}
+            className="px-6 py-3 rounded-xl bg-stone-900 text-amber-200 font-semibold text-sm hover:bg-stone-800 shadow-sm"
+          >
+            Next Card →
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={submitting}
+            className="px-7 py-3 rounded-xl bg-amber-600 text-white font-semibold text-sm hover:bg-amber-700 disabled:opacity-50 shadow-sm"
+          >
+            {submitting ? 'Submitting...' : 'Submit Daily Report'}
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
