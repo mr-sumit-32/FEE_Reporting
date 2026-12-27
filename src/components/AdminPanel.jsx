@@ -1055,11 +1055,18 @@ export default function AdminPanel() {
                   </select>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-                  <input type="number" min="0" placeholder="Daily Target (₹)" value={newFee.daily_target_default || ''}
-                    onChange={(e) => setNewFee({ ...newFee, daily_target_default: e.target.value })}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   <input type="number" min="0" placeholder="Monthly Target (₹)" value={newFee.monthly_target || ''}
-                    onChange={(e) => setNewFee({ ...newFee, monthly_target: e.target.value })}
+                    onChange={(e) => {
+                      const monthly = Number(e.target.value || 0);
+                      setNewFee({
+                        ...newFee,
+                        monthly_target: e.target.value,
+                        daily_target_default: monthly > 0 ? Math.round(monthly / 26) : 0
+                      });
+                    }}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <input type="number" min="0" placeholder="Daily Target (auto /26)" value={newFee.daily_target_default || ''}
+                    onChange={(e) => setNewFee({ ...newFee, daily_target_default: e.target.value })}
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   <button type="submit" className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700">
                     Onboard Employee
@@ -1785,15 +1792,22 @@ export default function AdminPanel() {
             </div>
             <div className="grid grid-cols-2 gap-2">
               <label className="text-xs font-medium text-slate-700">
-                Daily Target (₹)
-                <input type="number" min="0" value={editingFee.daily_target_default ?? 0}
-                  onChange={(e) => setEditingFee({ ...editingFee, daily_target_default: e.target.value })}
+                Monthly Target (₹)
+                <input type="number" min="0" value={editingFee.monthly_target ?? 0}
+                  onChange={(e) => {
+                    const monthly = Number(e.target.value || 0);
+                    setEditingFee({
+                      ...editingFee,
+                      monthly_target: e.target.value,
+                      daily_target_default: monthly > 0 ? Math.round(monthly / 26) : 0
+                    });
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
               </label>
               <label className="text-xs font-medium text-slate-700">
-                Monthly Target (₹)
-                <input type="number" min="0" value={editingFee.monthly_target ?? 0}
-                  onChange={(e) => setEditingFee({ ...editingFee, monthly_target: e.target.value })}
+                Daily Target (auto /26)
+                <input type="number" min="0" value={editingFee.daily_target_default ?? 0}
+                  onChange={(e) => setEditingFee({ ...editingFee, daily_target_default: e.target.value })}
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
               </label>
             </div>

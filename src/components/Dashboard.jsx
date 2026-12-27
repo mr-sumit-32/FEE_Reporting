@@ -16,6 +16,7 @@ export default function Dashboard() {
   const [scorecard, setScorecard] = useState([]);
   const [logs, setLogs] = useState([]);
   const [todayComplianceReports, setTodayComplianceReports] = useState([]);
+  const [mtdSalesForEmployee, setMtdSalesForEmployee] = useState(0);
   const [outletCounts, setOutletCounts] = useState({ total: 0, assigned: 0 });
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -86,9 +87,20 @@ export default function Dashboard() {
             .select('fee_id, shift_status')
             .eq('report_date', compDate)
         );
+      } else if (profile?.fee_id) {
+        const now = new Date();
+        const mStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+        queries.push(
+          supabase
+            .from('daily_reports')
+            .select('sales_amount')
+            .eq('fee_id', profile.fee_id)
+            .gte('report_date', mStart)
+        );
       }
 
-      const [scRes, logRes, totalOutRes, assignedOutRes, compRes] = await Promise.all(queries);
+      const results = await Promise.all(queries);
+      const [scRes, logRes] = results;
 
       if (scRes.error) setError(scRes.error.message);
       else if (scRes.data) setScorecard(scRes.data);
@@ -97,11 +109,16 @@ export default function Dashboard() {
       else if (logRes.data) setLogs(logRes.data);
 
       if (isManager) {
+        const [, , totalOutRes, assignedOutRes, compRes] = results;
         setOutletCounts({
           total: totalOutRes?.count ?? 0,
           assigned: assignedOutRes?.count ?? 0
         });
         setTodayComplianceReports(compRes?.data || []);
+      } else if (results[2]?.data) {
+        setMtdSalesForEmployee(
+          results[2].data.reduce((s, r) => s + Number(r.sales_amount || 0), 0)
+        );
       }
 
       setLoading(false);
@@ -159,6 +176,21 @@ export default function Dashboard() {
     });
     return Array.from(map.values()).sort((a, b) => b.sales - a.sales);
   }, [scorecard, isManager]);
+
+  const employeePacing = useMemo(() => {
+    if (isManager) return null;
+    const monthlyTarget = Number(profile?.monthly_target || 0);
+    if (monthlyTarget <= 0) return null;
+    const now = new Date();
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const daysLeft = Math.max(1, daysInMonth - now.getDate() + 1);
+    const remaining = Math.max(0, monthlyTarget - mtdSalesForEmployee);
+    const dailyNeeded = Math.ceil(remaining / daysLeft);
+    const pct = Math.min(100, Math.round((mtdSalesForEmployee / monthlyTarget) * 100));
+    const myAsp = Number(scorecard[0]?.asp || 0);
+    const unitsPerDay = myAsp > 0 ? Math.ceil(dailyNeeded / myAsp) : null;
+    return { monthlyTarget, mtdSalesForEmployee, remaining, daysLeft, dailyNeeded, pct, myAsp, unitsPerDay };
+  }, [isManager, profile?.monthly_target, mtdSalesForEmployee, scorecard]);
 
   const compliance = useMemo(() => {
     if (!isManager) return null;
@@ -306,6 +338,34 @@ export default function Dashboard() {
                   <p className="text-xl font-bold text-stone-900 mt-1">{val}</p>
                 </div>
               ))}
+            </div>
+          )}
+
+          {!isManager && employeePacing && (
+            <div className="bg-white p-5 rounded-2xl border border-amber-200 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">
+                    Monthly Target Pacing
+                  </span>
+                  <h3 className="text-base font-bold text-stone-900">
+                    {formatINR(employeePacing.mtdSalesForEmployee)} / {formatINR(employeePacing.monthlyTarget)} ({employeePacing.pct}%)
+                  </h3>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold">
+                  {employeePacing.daysLeft} day(s) left this month
+                </span>
+              </div>
+              <div className="h-2.5 rounded-full bg-stone-100 overflow-hidden">
+                <div className="h-full bg-amber-600 rounded-full transition-all" style={{ width: `${employeePacing.pct}%` }} />
+              </div>
+              <p className="text-xs text-stone-700 font-medium">
+                {employeePacing.remaining === 0
+                  ? 'Target achieved for this month! Every additional sale adds to your overachievement.'
+                  : `To complete your monthly target, you need ${formatINR(employeePacing.remaining)} more — aim for ${formatINR(employeePacing.dailyNeeded)}/day${
+                      employeePacing.unitsPerDay ? ` (≈ ${employeePacing.unitsPerDay} units/day at your ${formatINR(employeePacing.myAsp)} ASP)` : ''
+                    }.`}
+              </p>
             </div>
           )}
 

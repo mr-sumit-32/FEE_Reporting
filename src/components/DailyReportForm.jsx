@@ -104,6 +104,7 @@ export default function DailyReportForm({ onSubmitted }) {
   const [gpsLoading, setGpsLoading] = useState(false);
   const [editingReportId, setEditingReportId] = useState(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [mtdPriorSales, setMtdPriorSales] = useState(0);
 
   const captureGps = useCallback(async () => {
     setGpsLoading(true);
@@ -130,6 +131,7 @@ export default function DailyReportForm({ onSubmitted }) {
       profile?.fee_id === form.fee_id ? profile : fees.find((f) => f.fee_id === form.fee_id);
 
     async function checkExistingAndTarget() {
+      const monthStart = `${form.report_date.slice(0, 7)}-01`;
       const targetOutletId = isOffDay || !form.outlet_id || form.outlet_id === 'OTHER' ? null : form.outlet_id;
       let q = supabase
         .from('daily_reports')
@@ -138,7 +140,20 @@ export default function DailyReportForm({ onSubmitted }) {
         .eq('fee_id', form.fee_id);
 
       q = targetOutletId ? q.eq('outlet_id', targetOutletId) : q.is('outlet_id', null);
-      const { data: existing } = await q.maybeSingle();
+      const [{ data: existing }, { data: monthReports }] = await Promise.all([
+        q.maybeSingle(),
+        supabase
+          .from('daily_reports')
+          .select('id, sales_amount')
+          .eq('fee_id', form.fee_id)
+          .gte('report_date', monthStart)
+          .lte('report_date', form.report_date)
+      ]);
+
+      const priorSum = (monthReports || [])
+        .filter((r) => !existing || r.id !== existing.id)
+        .reduce((s, r) => s + Number(r.sales_amount || 0), 0);
+      setMtdPriorSales(priorSum);
 
       if (existing) {
         setEditingReportId(existing.id);
@@ -186,10 +201,20 @@ export default function DailyReportForm({ onSubmitted }) {
         }));
       } else {
         setEditingReportId(null);
-        if (activeFee?.daily_target_default > 0) {
+        const monthlyTarget = Number(activeFee?.monthly_target || 0);
+        const defaultDaily = Number(activeFee?.daily_target_default || 0) || (monthlyTarget > 0 ? Math.round(monthlyTarget / 26) : 0);
+        const d = new Date(`${form.report_date}T00:00:00`);
+        const daysInMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+        const daysLeft = Math.max(1, daysInMonth - d.getDate() + 1);
+        const suggestedDaily =
+          monthlyTarget > 0
+            ? Math.max(0, Math.ceil((monthlyTarget - priorSum) / daysLeft))
+            : defaultDaily;
+
+        if (suggestedDaily > 0) {
           setForm((prev) =>
             Number(prev.daily_target) === 0
-              ? { ...prev, daily_target: activeFee.daily_target_default }
+              ? { ...prev, daily_target: suggestedDaily }
               : prev
           );
         }
@@ -287,6 +312,29 @@ export default function DailyReportForm({ onSubmitted }) {
     setField('counter_photo_url', pub?.publicUrl || '');
     setUploadingPhoto(false);
   };
+
+  const activeFeeObj = useMemo(
+    () => (profile?.fee_id === form.fee_id ? profile : fees.find((f) => f.fee_id === form.fee_id)),
+    [profile, fees, form.fee_id]
+  );
+
+  const targetCoaching = useMemo(() => {
+    const monthly = Number(activeFeeObj?.monthly_target || 0);
+    if (monthly <= 0) return null;
+    const d = new Date(`${form.report_date || new Date().toISOString().slice(0, 10)}T00:00:00`);
+    const daysInMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    const daysLeft = Math.max(1, daysInMonth - d.getDate() + 1);
+    const mtdWithToday = mtdPriorSales + Number(form.sales_amount || 0);
+    const remainingBeforeToday = Math.max(0, monthly - mtdPriorSales);
+    const requiredPerDay = Math.ceil(remainingBeforeToday / daysLeft);
+    return {
+      monthly,
+      mtdWithToday,
+      remainingAfterToday: Math.max(0, monthly - mtdWithToday),
+      daysLeft,
+      requiredPerDay
+    };
+  }, [activeFeeObj, form.report_date, form.sales_amount, mtdPriorSales]);
 
   const setField = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 
@@ -805,7 +853,20 @@ export default function DailyReportForm({ onSubmitted }) {
 
           {form.training_conducted ? (
             <div className="space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {targetCoaching && (
+            <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs space-y-1">
+              <div className="font-bold text-amber-900">
+                Monthly Target Coaching: ₹{targetCoaching.monthly.toLocaleString('en-IN')}
+              </div>
+              <p className="text-amber-800">
+                {targetCoaching.remainingAfterToday === 0
+                  ? 'Monthly target achieved! Great work.'
+                  : `Aim for ₹${targetCoaching.requiredPerDay.toLocaleString('en-IN')}/day across the ${targetCoaching.daysLeft} day(s) left this month (Remaining after today: ₹${targetCoaching.remainingAfterToday.toLocaleString('en-IN')}).`}
+              </p>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="text-xs font-semibold text-stone-700">
                   Staff Present
                   <input type="number" min="0" inputMode="numeric" value={form.staff_present}
@@ -883,6 +944,19 @@ export default function DailyReportForm({ onSubmitted }) {
             <h3 className="text-base font-bold text-stone-900">{currentCard.title}</h3>
             <p className="text-xs text-stone-500">{currentCard.subtitle}</p>
           </div>
+
+          {targetCoaching && (
+            <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs space-y-1">
+              <div className="font-bold text-amber-900">
+                Monthly Target Coaching: ₹{targetCoaching.monthly.toLocaleString('en-IN')}
+              </div>
+              <p className="text-amber-800">
+                {targetCoaching.remainingAfterToday === 0
+                  ? 'Monthly target achieved! Great work.'
+                  : `Aim for ₹${targetCoaching.requiredPerDay.toLocaleString('en-IN')}/day across the ${targetCoaching.daysLeft} day(s) left this month (Remaining after today: ₹${targetCoaching.remainingAfterToday.toLocaleString('en-IN')}).`}
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {[
@@ -984,6 +1058,19 @@ export default function DailyReportForm({ onSubmitted }) {
             />
           </label>
 
+          {targetCoaching && (
+            <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs space-y-1">
+              <div className="font-bold text-amber-900">
+                Monthly Target Coaching: ₹{targetCoaching.monthly.toLocaleString('en-IN')}
+              </div>
+              <p className="text-amber-800">
+                {targetCoaching.remainingAfterToday === 0
+                  ? 'Monthly target achieved! Great work.'
+                  : `Aim for ₹${targetCoaching.requiredPerDay.toLocaleString('en-IN')}/day across the ${targetCoaching.daysLeft} day(s) left this month (Remaining after today: ₹${targetCoaching.remainingAfterToday.toLocaleString('en-IN')}).`}
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="text-xs font-semibold text-stone-700">
               Today’s Sales (₹) *
@@ -1061,6 +1148,19 @@ export default function DailyReportForm({ onSubmitted }) {
             <h3 className="text-base font-bold text-stone-900">{currentCard.title}</h3>
             <p className="text-xs text-stone-500">{currentCard.subtitle}</p>
           </div>
+
+          {targetCoaching && (
+            <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs space-y-1">
+              <div className="font-bold text-amber-900">
+                Monthly Target Coaching: ₹{targetCoaching.monthly.toLocaleString('en-IN')}
+              </div>
+              <p className="text-amber-800">
+                {targetCoaching.remainingAfterToday === 0
+                  ? 'Monthly target achieved! Great work.'
+                  : `Aim for ₹${targetCoaching.requiredPerDay.toLocaleString('en-IN')}/day across the ${targetCoaching.daysLeft} day(s) left this month (Remaining after today: ₹${targetCoaching.remainingAfterToday.toLocaleString('en-IN')}).`}
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="text-xs font-semibold text-stone-700">
