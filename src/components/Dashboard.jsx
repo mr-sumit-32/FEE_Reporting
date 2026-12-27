@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { formatDistance } from '../lib/geo';
+import { exportReportsCsv, exportScorecardCsv } from '../lib/csvExport';
 import PerfumeLoader from './PerfumeLoader';
 
 const formatINR = (val) => `₹${Number(val || 0).toLocaleString('en-IN')}`;
@@ -16,6 +17,7 @@ export default function Dashboard() {
   const [logs, setLogs] = useState([]);
   const [outletCounts, setOutletCounts] = useState({ total: 0, assigned: 0 });
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
 
   const applyPreset = (preset) => {
@@ -99,6 +101,27 @@ export default function Dashboard() {
     }
     loadDashboard();
   }, [profile?.fee_id, isManager, fromDate, toDate]);
+
+  const handleExportReports = async () => {
+    setExporting(true);
+    let q = supabase
+      .from('daily_reports')
+      .select('*, fees!inner(full_name, role)')
+      .eq('fees.role', 'fee')
+      .order('report_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(1000);
+    if (fromDate) q = q.gte('report_date', fromDate);
+    if (toDate) q = q.lte('report_date', toDate);
+
+    const { data, error: expErr } = await q;
+    setExporting(false);
+    if (expErr) {
+      setError(expErr.message);
+      return;
+    }
+    exportReportsCsv(data || [], { fromDate, toDate, isManager });
+  };
 
   const totalSales = scorecard.reduce((s, r) => s + Number(r.total_sales || 0), 0);
   const totalTarget = scorecard.reduce((s, r) => s + Number(r.total_target || 0), 0);
@@ -274,8 +297,18 @@ export default function Dashboard() {
           )}
 
           <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-x-auto">
-            <div className="p-4 border-b border-stone-100 font-semibold text-sm text-stone-800">
-              {isManager ? 'All FEEs Progress Scorecard' : 'My Progress Scorecard'}
+            <div className="p-4 border-b border-stone-100 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-sm text-stone-800">
+                {isManager ? 'All FEEs Progress Scorecard' : 'My Progress Scorecard'}
+              </span>
+              <button
+                type="button"
+                disabled={scorecard.length === 0}
+                onClick={() => exportScorecardCsv(scorecard, { fromDate, toDate, isManager })}
+                className="px-3 py-1.5 rounded-xl bg-stone-900 text-amber-200 text-xs font-semibold hover:bg-stone-800 disabled:opacity-40"
+              >
+                Export Scorecard CSV
+              </button>
             </div>
             <table className="w-full text-sm text-left">
               <thead className="bg-stone-50 text-xs text-stone-600 uppercase">
@@ -312,8 +345,18 @@ export default function Dashboard() {
           </div>
 
           <div className="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-x-auto">
-            <div className="p-4 border-b border-stone-100 font-semibold text-sm text-stone-800">
-              {isManager ? 'Latest Daily Reports (All FEEs)' : 'My Recent Daily Reports'}
+            <div className="p-4 border-b border-stone-100 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-sm text-stone-800">
+                {isManager ? 'Latest Daily Reports (All FEEs)' : 'My Recent Daily Reports'}
+              </span>
+              <button
+                type="button"
+                disabled={exporting || logs.length === 0}
+                onClick={handleExportReports}
+                className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-40"
+              >
+                {exporting ? 'Exporting...' : 'Export Reports CSV'}
+              </button>
             </div>
             {logs.length === 0 ? (
               <p className="p-6 text-center text-sm text-stone-500">
