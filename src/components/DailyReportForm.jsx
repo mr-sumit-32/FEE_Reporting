@@ -65,6 +65,14 @@ const initialForm = {
   support_required: '',
   tomorrow_outlet_label: '',
   tomorrow_focus: '',
+  checkin_at: null,
+  checkin_latitude: null,
+  checkin_longitude: null,
+  checkout_at: null,
+  tester_status: 'All Good',
+  testers_needing_refill: '',
+  counter_display_status: 'Well Merchandised',
+  counter_photo_url: '',
   custom_fields: {}
 };
 
@@ -94,6 +102,8 @@ export default function DailyReportForm({ onSubmitted }) {
   const [submitting, setSubmitting] = useState(false);
   const [gps, setGps] = useState(null);
   const [gpsLoading, setGpsLoading] = useState(false);
+  const [editingReportId, setEditingReportId] = useState(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const captureGps = useCallback(async () => {
     setGpsLoading(true);
@@ -112,6 +122,84 @@ export default function DailyReportForm({ onSubmitted }) {
       setForm((prev) => ({ ...prev, fee_id: profile.fee_id }));
     }
   }, [isManager, profile?.fee_id, form.fee_id]);
+
+  // Auto-fill daily target & check if report already exists for date+fee+outlet
+  useEffect(() => {
+    if (!form.fee_id || !form.report_date) return;
+    const activeFee =
+      profile?.fee_id === form.fee_id ? profile : fees.find((f) => f.fee_id === form.fee_id);
+
+    async function checkExistingAndTarget() {
+      const targetOutletId = isOffDay || !form.outlet_id || form.outlet_id === 'OTHER' ? null : form.outlet_id;
+      let q = supabase
+        .from('daily_reports')
+        .select('*')
+        .eq('report_date', form.report_date)
+        .eq('fee_id', form.fee_id);
+
+      q = targetOutletId ? q.eq('outlet_id', targetOutletId) : q.is('outlet_id', null);
+      const { data: existing } = await q.maybeSingle();
+
+      if (existing) {
+        setEditingReportId(existing.id);
+        setForm((prev) => ({
+          ...prev,
+          shift_status: existing.shift_status || prev.shift_status,
+          in_time: existing.in_time ? existing.in_time.slice(0, 5) : '',
+          out_time: existing.out_time ? existing.out_time.slice(0, 5) : '',
+          training_conducted: existing.training_conducted ?? true,
+          staff_present: existing.staff_present ?? 0,
+          staff_trained: existing.staff_trained ?? 0,
+          new_staff_trained: existing.new_staff_trained ?? 0,
+          training_topics: existing.training_topics || [],
+          fragrance_categories: existing.fragrance_categories || [],
+          knowledge_before: existing.knowledge_before ?? 3,
+          knowledge_after: existing.knowledge_after ?? 4,
+          customers_attended: existing.customers_attended ?? 0,
+          perfume_trials_given: existing.perfume_trials_given ?? 0,
+          consultations_conducted: existing.consultations_conducted ?? 0,
+          feedback_notes: existing.feedback_notes || '',
+          units_18ml: existing.units_18ml ?? 0,
+          units_30ml: existing.units_30ml ?? 0,
+          units_75ml: existing.units_75ml ?? 0,
+          units_100ml: existing.units_100ml ?? 0,
+          units_deo_150ml: existing.units_deo_150ml ?? 0,
+          units_gift_pack_18ml: existing.units_gift_pack_18ml ?? 0,
+          variant_breakdown: existing.variant_breakdown || '',
+          sales_amount: existing.sales_amount ?? 0,
+          daily_target: existing.daily_target ?? 0,
+          mtd_achievement: existing.mtd_achievement ?? 0,
+          lms_completed_today: existing.lms_completed_today ?? 0,
+          lms_pending_total: existing.lms_pending_total ?? 0,
+          confidence_rating: existing.confidence_rating ?? 4,
+          tomorrow_outlet_label: existing.tomorrow_outlet_label || '',
+          tomorrow_focus: existing.tomorrow_focus || '',
+          checkin_at: existing.checkin_at || null,
+          checkin_latitude: existing.checkin_latitude || null,
+          checkin_longitude: existing.checkin_longitude || null,
+          checkout_at: existing.checkout_at || null,
+          tester_status: existing.tester_status || 'All Good',
+          testers_needing_refill: existing.testers_needing_refill || '',
+          counter_display_status: existing.counter_display_status || 'Well Merchandised',
+          counter_photo_url: existing.counter_photo_url || '',
+          custom_fields: existing.custom_fields || {}
+        }));
+      } else {
+        setEditingReportId(null);
+        if (activeFee?.daily_target_default > 0) {
+          setForm((prev) =>
+            Number(prev.daily_target) === 0
+              ? { ...prev, daily_target: activeFee.daily_target_default }
+              : prev
+          );
+        }
+      }
+    }
+
+    if (isOffDay || form.outlet_id) {
+      checkExistingAndTarget();
+    }
+  }, [form.report_date, form.fee_id, form.outlet_id, isOffDay, profile, fees]);
 
   useEffect(() => {
     async function loadMasters() {
@@ -155,6 +243,50 @@ export default function DailyReportForm({ onSubmitted }) {
     () => evaluateOutletLocation(gps, selectedOutletObj),
     [gps, selectedOutletObj]
   );
+
+  const handleCheckInNow = async () => {
+    const pos = gps || (await captureGps());
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    setForm((prev) => ({
+      ...prev,
+      in_time: hhmm,
+      checkin_at: now.toISOString(),
+      checkin_latitude: pos?.latitude ?? null,
+      checkin_longitude: pos?.longitude ?? null
+    }));
+  };
+
+  const handleCheckOutNow = () => {
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    setForm((prev) => ({
+      ...prev,
+      out_time: hhmm,
+      checkout_at: now.toISOString()
+    }));
+  };
+
+  const handleCounterPhotoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !form.fee_id) return;
+    setUploadingPhoto(true);
+    const ext = file.name.split('.').pop() || 'jpg';
+    const path = `${form.fee_id}/${form.report_date}_${Date.now()}.${ext}`;
+    const { error: upErr } = await supabase.storage
+      .from('counter-photos')
+      .upload(path, file, { upsert: true });
+
+    if (upErr) {
+      setUploadingPhoto(false);
+      setStatus({ type: 'error', message: `Photo upload failed: ${upErr.message}` });
+      return;
+    }
+
+    const { data: pub } = supabase.storage.from('counter-photos').getPublicUrl(path);
+    setField('counter_photo_url', pub?.publicUrl || '');
+    setUploadingPhoto(false);
+  };
 
   const setField = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 
@@ -300,6 +432,14 @@ export default function DailyReportForm({ onSubmitted }) {
       support_required: form.support_required,
       tomorrow_outlet_label: form.tomorrow_outlet_label,
       tomorrow_focus: form.tomorrow_focus,
+      checkin_at: isOffDay ? null : form.checkin_at,
+      checkin_latitude: isOffDay ? null : form.checkin_latitude,
+      checkin_longitude: isOffDay ? null : form.checkin_longitude,
+      checkout_at: isOffDay ? null : form.checkout_at,
+      tester_status: isOffDay ? null : form.tester_status,
+      testers_needing_refill: isOffDay ? null : form.testers_needing_refill,
+      counter_display_status: isOffDay ? null : form.counter_display_status,
+      counter_photo_url: isOffDay ? null : form.counter_photo_url || null,
       custom_fields: form.custom_fields || {},
       submitted_at: submittedAt,
       submit_latitude: activeGps?.latitude ?? null,
@@ -309,7 +449,9 @@ export default function DailyReportForm({ onSubmitted }) {
       location_status: locEval.status
     };
 
-    const { error } = await supabase.from('daily_reports').insert([payload]);
+    const { error } = editingReportId
+      ? await supabase.from('daily_reports').update(payload).eq('id', editingReportId)
+      : await supabase.from('daily_reports').insert([payload]);
     setSubmitting(false);
 
     if (error) {
@@ -341,7 +483,13 @@ export default function DailyReportForm({ onSubmitted }) {
     setActiveCard(0);
     setSubmittedSummary(waText);
     setCopiedWa(false);
-    setStatus({ type: 'success', message: 'Daily Fragrance Experience report submitted!' });
+    setStatus({
+      type: 'success',
+      message: editingReportId
+        ? 'Daily Fragrance Experience report updated!'
+        : 'Daily Fragrance Experience report submitted!'
+    });
+    setEditingReportId(null);
   };
 
   const renderCustomFields = (card) => {
@@ -592,26 +740,44 @@ export default function DailyReportForm({ onSubmitted }) {
             </div>
           )}
 
+          {editingReportId && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium">
+              A report was already submitted for this outlet on {form.report_date}. Your changes will update that report.
+            </div>
+          )}
+
           {!isOffDay && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <label className="text-xs font-semibold text-stone-700">
-                {getFieldMeta(currentCard, 'in_time', 'In Time', true).label}{getFieldMeta(currentCard, 'in_time', 'In Time', true).required ? ' *' : ''}
+              <div className="text-xs font-semibold text-stone-700">
+                <div className="flex items-center justify-between">
+                  <span>{getFieldMeta(currentCard, 'in_time', 'In Time', true).label}{getFieldMeta(currentCard, 'in_time', 'In Time', true).required ? ' *' : ''}</span>
+                  <button type="button" onClick={handleCheckInNow}
+                    className="text-emerald-700 font-semibold hover:underline">
+                    1-Tap Check In
+                  </button>
+                </div>
                 <input
                   type="time"
                   value={form.in_time}
                   onChange={(e) => setField('in_time', e.target.value)}
                   className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
                 />
-              </label>
-              <label className="text-xs font-semibold text-stone-700">
-                {getFieldMeta(currentCard, 'out_time', 'Out Time', true).label}{getFieldMeta(currentCard, 'out_time', 'Out Time', true).required ? ' *' : ''}
+              </div>
+              <div className="text-xs font-semibold text-stone-700">
+                <div className="flex items-center justify-between">
+                  <span>{getFieldMeta(currentCard, 'out_time', 'Out Time', true).label}{getFieldMeta(currentCard, 'out_time', 'Out Time', true).required ? ' *' : ''}</span>
+                  <button type="button" onClick={handleCheckOutNow}
+                    className="text-amber-700 font-semibold hover:underline">
+                    1-Tap Check Out
+                  </button>
+                </div>
                 <input
                   type="time"
                   value={form.out_time}
                   onChange={(e) => setField('out_time', e.target.value)}
                   className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm"
                 />
-              </label>
+              </div>
             </div>
           )}
           {!isOffDay && renderCustomFields(currentCard)}
@@ -838,6 +1004,51 @@ export default function DailyReportForm({ onSubmitted }) {
                 className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm" />
             </label>
           </div>
+
+          <div className="bg-stone-50 p-4 rounded-xl border border-stone-200 space-y-3">
+            <div className="text-xs font-bold uppercase tracking-wider text-amber-800">
+              Tester & Counter Merchandising Audit
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-xs font-semibold text-stone-700">
+                Tester Availability
+                <select value={form.tester_status}
+                  onChange={(e) => setField('tester_status', e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm bg-white">
+                  <option value="All Good">All Good</option>
+                  <option value="Low / Refill Needed">Low / Refill Needed</option>
+                  <option value="Missing Testers">Missing Testers</option>
+                </select>
+              </label>
+              <label className="text-xs font-semibold text-stone-700">
+                Counter Display Condition
+                <select value={form.counter_display_status}
+                  onChange={(e) => setField('counter_display_status', e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm bg-white">
+                  <option value="Well Merchandised">Well Merchandised</option>
+                  <option value="Needs Setup">Needs Setup</option>
+                  <option value="No Display">No Display</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <input placeholder="Testers needing refill (e.g. Oud 30ml, Lit 18ml)"
+                value={form.testers_needing_refill}
+                onChange={(e) => setField('testers_needing_refill', e.target.value)}
+                className="rounded-xl border border-stone-300 px-3 py-2 text-sm bg-white" />
+              <div className="flex items-center gap-3">
+                <label className="px-3 py-2 rounded-xl border border-stone-300 bg-white text-xs font-semibold text-stone-700 cursor-pointer hover:bg-stone-100">
+                  {uploadingPhoto ? 'Uploading...' : form.counter_photo_url ? 'Replace Counter Photo' : 'Upload Counter Photo'}
+                  <input type="file" accept="image/*" capture="environment" onChange={handleCounterPhotoUpload} className="hidden" />
+                </label>
+                {form.counter_photo_url && (
+                  <a href={form.counter_photo_url} target="_blank" rel="noreferrer" className="text-xs text-emerald-700 font-semibold hover:underline">
+                    Photo Attached ✓
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
           {renderCustomFields(currentCard)}
         </section>
       )}
@@ -999,7 +1210,7 @@ export default function DailyReportForm({ onSubmitted }) {
             disabled={submitting}
             className="w-full sm:w-auto px-7 py-3 rounded-xl bg-amber-600 text-white font-semibold text-sm hover:bg-amber-700 disabled:opacity-50 shadow-sm"
           >
-            {submitting ? 'Submitting...' : 'Submit Daily Report'}
+            {submitting ? 'Saving...' : editingReportId ? 'Update Daily Report' : 'Submit Daily Report'}
           </button>
         )}
       </div>

@@ -35,10 +35,13 @@ export default function AdminPanel() {
   const csvInputRef = useRef(null);
   const [importingFeeCsv, setImportingFeeCsv] = useState('');
   const feeCsvInputRef = useRef(null);
+  const [bulkLinkFeeId, setBulkLinkFeeId] = useState('');
+  const [bulkLinking, setBulkLinking] = useState(false);
 
   // Create Employee form
   const [newFee, setNewFee] = useState({
-    fee_id: '', full_name: '', contact: '', email: '', city: '', zone: 'North', role: 'fee'
+    fee_id: '', full_name: '', contact: '', email: '', city: '', zone: 'North', role: 'fee',
+    daily_target_default: 0, monthly_target: 0
   });
 
   // Create Activity Form state
@@ -572,11 +575,16 @@ export default function AdminPanel() {
       city: newFee.city.trim(),
       zone: newFee.zone,
       role: newFee.role,
+      daily_target_default: Number(newFee.daily_target_default || 0),
+      monthly_target: Number(newFee.monthly_target || 0),
       status: 'Active'
     }]);
 
     if (error) return showNotice('error', error.message);
-    setNewFee({ fee_id: '', full_name: '', contact: '', email: '', city: '', zone: 'North', role: 'fee' });
+    setNewFee({
+      fee_id: '', full_name: '', contact: '', email: '', city: '', zone: 'North', role: 'fee',
+      daily_target_default: 0, monthly_target: 0
+    });
     showNotice('success', `Created ${newFee.full_name} (${fee_id})`);
     loadAll();
   };
@@ -593,6 +601,8 @@ export default function AdminPanel() {
         city: editingFee.city.trim(),
         zone: editingFee.zone,
         role: editingFee.role,
+        daily_target_default: Number(editingFee.daily_target_default || 0),
+        monthly_target: Number(editingFee.monthly_target || 0),
         status: editingFee.status
       })
       .eq('fee_id', editingFee.fee_id);
@@ -602,6 +612,19 @@ export default function AdminPanel() {
     setEditingFee(null);
     await loadAll();
     if (editingFee.fee_id === profile?.fee_id) refreshProfile();
+  };
+
+  const handleResetFeePassword = async (fee) => {
+    const newPwd = window.prompt(`Enter new password (min 6 characters) for ${fee.full_name} (${fee.fee_id}):`);
+    if (!newPwd) return;
+    if (newPwd.length < 6) return showNotice('error', 'Password must be at least 6 characters.');
+    const { data, error } = await supabase.functions.invoke('employee-auth', {
+      body: { action: 'admin_reset_password', bizomId: fee.fee_id, password: newPwd }
+    });
+    if (error || data?.error) {
+      return showNotice('error', data?.error || error?.message || 'Password reset failed');
+    }
+    showNotice('success', `Password reset for ${fee.full_name} (${fee.fee_id})`);
   };
 
   const handleUnlinkFee = async (fee) => {
@@ -672,6 +695,42 @@ export default function AdminPanel() {
       setImportingCsv('');
       if (csvInputRef.current) csvInputRef.current.value = '';
     }
+  };
+
+  const handleAutoLinkByCity = async () => {
+    setBulkLinking(true);
+    let linkedCount = 0;
+    for (const f of activeFieldEmployees) {
+      if (!f.city?.trim()) continue;
+      const { data, error } = await supabase
+        .from('outlets')
+        .update({ assigned_fee_id: f.fee_id })
+        .is('assigned_fee_id', null)
+        .ilike('city', f.city.trim())
+        .select('outlet_id');
+      if (!error && data) linkedCount += data.length;
+    }
+    setBulkLinking(false);
+    showNotice('success', `Auto-linked ${linkedCount.toLocaleString()} unassigned outlet(s) by matching city.`);
+    loadOutletsPage(outletPage, outletSearch, outletZoneFilter, outletLinkFilter);
+  };
+
+  const handleBulkLinkFiltered = async () => {
+    if (!bulkLinkFeeId) return showNotice('error', 'Select an employee to bulk-link.');
+    setBulkLinking(true);
+    let q = supabase.from('outlets').update({ assigned_fee_id: bulkLinkFeeId });
+    if (outletZoneFilter) q = q.eq('zone', outletZoneFilter);
+    if (outletLinkFilter === 'unassigned') q = q.is('assigned_fee_id', null);
+    if (outletLinkFilter === 'assigned') q = q.not('assigned_fee_id', 'is', null);
+    const safe = outletSearch.trim().replace(/[,%()]/g, ' ').trim();
+    if (safe) {
+      q = q.or(`outlet_id.ilike.%${safe}%,store_name.ilike.%${safe}%,city.ilike.%${safe}%,state_name.ilike.%${safe}%,beat_name.ilike.%${safe}%`);
+    }
+    const { data, error } = await q.select('outlet_id');
+    setBulkLinking(false);
+    if (error) return showNotice('error', error.message);
+    showNotice('success', `Linked ${data?.length || 0} matching outlet(s) to ${bulkLinkFeeId}.`);
+    loadOutletsPage(outletPage, outletSearch, outletZoneFilter, outletLinkFilter);
   };
 
   const handleQuickLinkOutlet = async (outletId, feeId) => {
@@ -995,9 +1054,17 @@ export default function AdminPanel() {
                     <option value="manager">Role: Admin</option>
                   </select>
                 </div>
-                <button type="submit" className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700">
-                  Onboard Employee
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                  <input type="number" min="0" placeholder="Daily Target (₹)" value={newFee.daily_target_default || ''}
+                    onChange={(e) => setNewFee({ ...newFee, daily_target_default: e.target.value })}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <input type="number" min="0" placeholder="Monthly Target (₹)" value={newFee.monthly_target || ''}
+                    onChange={(e) => setNewFee({ ...newFee, monthly_target: e.target.value })}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <button type="submit" className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700">
+                    Onboard Employee
+                  </button>
+                </div>
               </form>
 
               <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
@@ -1055,6 +1122,10 @@ export default function AdminPanel() {
                         <td className="p-3 text-right space-x-2 whitespace-nowrap">
                           <button type="button" onClick={() => setEditingFee({ ...f })}
                             className="text-xs font-medium text-blue-600 hover:underline">Edit</button>
+                          {f.auth_user_id && (
+                            <button type="button" onClick={() => handleResetFeePassword(f)}
+                              className="text-xs font-medium text-stone-700 hover:underline">Reset Pwd</button>
+                          )}
                           {f.auth_user_id && f.fee_id !== profile?.fee_id && (
                             <button type="button" onClick={() => handleUnlinkFee(f)}
                               className="text-xs font-medium text-amber-600 hover:underline">Unlink</button>
@@ -1084,7 +1155,15 @@ export default function AdminPanel() {
                     Stores are onboarded exclusively from your Outlet Master CSV. Uploading a new file replaces all previous outlet data.
                   </p>
                 </div>
-                <div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={bulkLinking}
+                    onClick={handleAutoLinkByCity}
+                    className="px-3.5 py-2 rounded-lg bg-stone-900 text-amber-200 text-xs font-semibold hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    {bulkLinking ? 'Linking...' : 'Auto-Link Unassigned by City'}
+                  </button>
                   <input
                     ref={csvInputRef}
                     type="file"
@@ -1099,6 +1178,32 @@ export default function AdminPanel() {
                     className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50"
                   >
                     {importingCsv || 'Upload Outlet Master CSV'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-stone-700">
+                  Bulk Link Filtered Outlets ({outletsTotal.toLocaleString()} matching):
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={bulkLinkFeeId}
+                    onChange={(e) => setBulkLinkFeeId(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                  >
+                    <option value="">Select Employee (FEE)</option>
+                    {activeFieldEmployees.map((f) => (
+                      <option key={f.fee_id} value={f.fee_id}>{f.full_name} ({f.city})</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={bulkLinking || !bulkLinkFeeId}
+                    onClick={handleBulkLinkFiltered}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-40"
+                  >
+                    Link All Matching
                   </button>
                 </div>
               </div>
@@ -1677,6 +1782,20 @@ export default function AdminPanel() {
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
                 {ZONES.map((z) => <option key={z}>{z}</option>)}
               </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-xs font-medium text-slate-700">
+                Daily Target (₹)
+                <input type="number" min="0" value={editingFee.daily_target_default ?? 0}
+                  onChange={(e) => setEditingFee({ ...editingFee, daily_target_default: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </label>
+              <label className="text-xs font-medium text-slate-700">
+                Monthly Target (₹)
+                <input type="number" min="0" value={editingFee.monthly_target ?? 0}
+                  onChange={(e) => setEditingFee({ ...editingFee, monthly_target: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </label>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <select value={editingFee.role}

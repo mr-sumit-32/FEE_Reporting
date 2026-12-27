@@ -15,6 +15,7 @@ export default function Dashboard() {
   const [toDate, setToDate] = useState('');
   const [scorecard, setScorecard] = useState([]);
   const [logs, setLogs] = useState([]);
+  const [todayComplianceReports, setTodayComplianceReports] = useState([]);
   const [outletCounts, setOutletCounts] = useState({ total: 0, assigned: 0 });
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -72,17 +73,22 @@ export default function Dashboard() {
       ];
 
       if (isManager) {
+        const compDate = toDate || toIso(new Date());
         queries.push(
           supabase.from('outlets').select('*', { count: 'exact', head: true }).eq('status', 'Active'),
           supabase
             .from('outlets')
             .select('*', { count: 'exact', head: true })
             .eq('status', 'Active')
-            .not('assigned_fee_id', 'is', null)
+            .not('assigned_fee_id', 'is', null),
+          supabase
+            .from('daily_reports')
+            .select('fee_id, shift_status')
+            .eq('report_date', compDate)
         );
       }
 
-      const [scRes, logRes, totalOutRes, assignedOutRes] = await Promise.all(queries);
+      const [scRes, logRes, totalOutRes, assignedOutRes, compRes] = await Promise.all(queries);
 
       if (scRes.error) setError(scRes.error.message);
       else if (scRes.data) setScorecard(scRes.data);
@@ -95,6 +101,7 @@ export default function Dashboard() {
           total: totalOutRes?.count ?? 0,
           assigned: assignedOutRes?.count ?? 0
         });
+        setTodayComplianceReports(compRes?.data || []);
       }
 
       setLoading(false);
@@ -152,6 +159,47 @@ export default function Dashboard() {
     });
     return Array.from(map.values()).sort((a, b) => b.sales - a.sales);
   }, [scorecard, isManager]);
+
+  const compliance = useMemo(() => {
+    if (!isManager) return null;
+    const statusByFee = new Map();
+    todayComplianceReports.forEach((r) => {
+      if (!statusByFee.has(r.fee_id)) statusByFee.set(r.fee_id, r.shift_status);
+    });
+    const submitted = [];
+    const off = [];
+    const pending = [];
+    scorecard.forEach((f) => {
+      const st = statusByFee.get(f.fee_id);
+      if (!st) pending.push(f);
+      else if (st === 'Week Off' || st === 'Store Closed') off.push(f);
+      else submitted.push(f);
+    });
+    return { submitted, off, pending, date: toDate || toIso(new Date()) };
+  }, [isManager, scorecard, todayComplianceReports, toDate]);
+
+  const analytics = useMemo(() => {
+    const packTotals = [
+      ['18 ml', logs.reduce((s, r) => s + Number(r.units_18ml || 0), 0)],
+      ['30 ml', logs.reduce((s, r) => s + Number(r.units_30ml || 0), 0)],
+      ['75 ml', logs.reduce((s, r) => s + Number(r.units_75ml || 0), 0)],
+      ['100 ml', logs.reduce((s, r) => s + Number(r.units_100ml || 0), 0)],
+      ['Deo 150ml', logs.reduce((s, r) => s + Number(r.units_deo_150ml || 0), 0)],
+      ['Gift 18ml', logs.reduce((s, r) => s + Number(r.units_gift_pack_18ml || 0), 0)]
+    ];
+    const maxPack = Math.max(1, ...packTotals.map((p) => p[1]));
+
+    const famMap = new Map();
+    logs.forEach((r) => {
+      (r.fragrance_categories || []).forEach((cat) => {
+        famMap.set(cat, (famMap.get(cat) || 0) + 1);
+      });
+    });
+    const families = Array.from(famMap.entries()).sort((a, b) => b[1] - a[1]);
+    const maxFam = Math.max(1, ...families.map((f) => f[1]));
+
+    return { packTotals, maxPack, families, maxFam };
+  }, [logs]);
 
   const now = new Date();
   const todayStr = toIso(now);
@@ -258,6 +306,87 @@ export default function Dashboard() {
                   <p className="text-xl font-bold text-stone-900 mt-1">{val}</p>
                 </div>
               ))}
+            </div>
+          )}
+
+          {isManager && compliance && (
+            <div className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-stone-800">
+                  Daily Reporting Compliance ({compliance.date})
+                </h3>
+                <div className="flex flex-wrap gap-2 text-xs font-semibold">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                    Submitted: {compliance.submitted.length}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-600">
+                    Off/Closed: {compliance.off.length}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-red-50 text-red-700">
+                    Pending: {compliance.pending.length}
+                  </span>
+                </div>
+              </div>
+              {compliance.pending.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="text-xs text-stone-500 mr-1">Pending FEEs:</span>
+                  {compliance.pending.map((f) => (
+                    <span key={f.fee_id} className="px-2.5 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                      {f.fee_name} ({f.city})
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-emerald-700 font-medium">All active FEEs have reported for {compliance.date}!</p>
+              )}
+            </div>
+          )}
+
+          {logs.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm space-y-3">
+                <h3 className="text-sm font-semibold text-stone-800">Pack-Mix Units Breakdown</h3>
+                <div className="space-y-2">
+                  {analytics.packTotals.map(([label, qty]) => (
+                    <div key={label} className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-stone-700">{label}</span>
+                        <span className="font-bold text-stone-900">{qty}</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-stone-100 overflow-hidden">
+                        <div
+                          className="h-full bg-stone-900 rounded-full"
+                          style={{ width: `${Math.round((qty / analytics.maxPack) * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-stone-200 shadow-sm space-y-3">
+                <h3 className="text-sm font-semibold text-stone-800">Top Fragrance Families Trialed</h3>
+                {analytics.families.length === 0 ? (
+                  <p className="text-xs text-stone-500">No fragrance family tags logged in this range yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {analytics.families.map(([cat, cnt]) => (
+                      <div key={cat} className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-medium text-stone-700">{cat}</span>
+                          <span className="font-bold text-amber-800">{cnt} report(s)</span>
+                        </div>
+                        <div className="h-2 rounded-full bg-amber-50 overflow-hidden">
+                          <div
+                            className="h-full bg-amber-600 rounded-full"
+                            style={{ width: `${Math.round((cnt / analytics.maxFam) * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -415,7 +544,13 @@ export default function Dashboard() {
                       </td>
                       <td className="p-3 text-right">{formatINR(l.sales_amount)}</td>
                       <td className="p-3 text-right">{l.total_units_sold}</td>
-                      <td className="p-3">{l.tomorrow_outlet_label || '-'}</td>
+                      <td className="p-3">{l.tomorrow_outlet_label || '-'}
+                        {l.counter_photo_url && (
+                          <a href={l.counter_photo_url} target="_blank" rel="noreferrer" className="block text-[11px] text-emerald-700 hover:underline">
+                            Counter Photo ↗
+                          </a>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
