@@ -124,6 +124,8 @@ export default function DailyReportForm({ onSubmitted }) {
     }
   }, [isManager, profile?.fee_id, form.fee_id]);
 
+  const isOffDay = form.shift_status === 'Week Off' || form.shift_status === 'Store Closed';
+
   // Auto-fill daily target & check if report already exists for date+fee+outlet
   useEffect(() => {
     if (!form.fee_id || !form.report_date) return;
@@ -257,7 +259,6 @@ export default function DailyReportForm({ onSubmitted }) {
     Number(form.units_deo_150ml || 0) +
     Number(form.units_gift_pack_18ml || 0);
 
-  const isOffDay = form.shift_status === 'Week Off' || form.shift_status === 'Store Closed';
 
   const selectedOutletObj = useMemo(
     () => outlets.find((o) => o.outlet_id === form.outlet_id) || null,
